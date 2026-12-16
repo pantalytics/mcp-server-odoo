@@ -19,7 +19,7 @@ from weakref import WeakKeyDictionary
 from pydantic import Field, WithJsonSchema
 
 from ..error_handling import ValidationError
-from ..exceptions import OdooConnectionError, OdooExecutionError
+from ..exceptions import UNREACHABLE_PREFIX, OdooConnectionError, OdooExecutionError
 from ..logging_config import get_logger
 
 logger = get_logger("mcp_server_odoo.tools")
@@ -199,12 +199,20 @@ def odoo_error_as_validation(exc: OdooConnectionError, *, writes: bool = False) 
     """
     if isinstance(exc, OdooExecutionError):
         return ValidationError(str(exc))
-    if writes:
+    message = str(exc)
+    never_sent = False
+    if message.startswith(UNREACHABLE_PREFIX):
+        message = message[len(UNREACHABLE_PREFIX) :]
+        # A refused connection or an unknown host: the request never left.
+        never_sent = "(the connection was refused)" in message or "was not found)" in message
+    if writes and not never_sent:
         return ValidationError(
-            f"Outcome unknown: {exc}. Odoo may have applied the change. Read the "
+            f"Outcome unknown: {message.rstrip('.')}. Odoo may have applied the change. Read the "
             f"record to check before retrying."
         )
-    return ValidationError(f"Connection error: {exc}")
+    if writes:
+        message += " Nothing was written."
+    return ValidationError(f"Connection error: {message}")
 
 
 async def validate_access(

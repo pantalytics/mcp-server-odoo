@@ -25,6 +25,7 @@ from .exceptions import (  # noqa: F401
     OdooConnectionError,
     OdooExecutionError,
     OdooTimeoutError,
+    odoo_unreachable,
 )
 from .odoo_json2_orm import Json2OrmMixin
 
@@ -155,6 +156,10 @@ class OdooJSON2Connection(Json2OrmMixin):
                 raise OdooTimeoutError(
                     f"Request timeout after {self.timeout}s: {model}/{method}"
                 ) from None
+            plain = odoo_unreachable(self._base_url, msg)
+            if plain is not None:
+                logger.warning(f"Odoo did not answer {model}/{method}: {e}")
+                raise plain from e
             if "resolve" in msg or "connect" in msg:
                 raise OdooConnectionError(f"Connection failed: {e}") from e
             raise OdooConnectionError(f"HTTP error: {e}") from e

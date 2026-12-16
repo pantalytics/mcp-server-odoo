@@ -58,6 +58,11 @@ covers it and everything below.
   this address. Check ODOO_DB" instead of the general authentication text,
   and an empty one says "Set ODOO_DB" instead of pointing at a setup page the
   standalone server does not have.
+- An Odoo that stops or restarts mid-session is said in one sentence ("Odoo
+  at ... did not answer (the connection was refused); it may be stopped or
+  restarting.") instead of curl's or the socket's error text. A refused write
+  adds "Nothing was written."; a dropped one still says the outcome is
+  unknown.
 
 ## [4.4.1] - 2026-12-02
 

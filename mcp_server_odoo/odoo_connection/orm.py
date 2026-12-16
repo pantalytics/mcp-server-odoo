@@ -18,7 +18,12 @@ import xmlrpc.client
 from typing import Any, Dict, List, Optional, Union
 
 from ..error_sanitizer import ErrorSanitizer
-from ..exceptions import OdooConnectionError, OdooExecutionError, OdooTimeoutError
+from ..exceptions import (
+    OdooConnectionError,
+    OdooExecutionError,
+    OdooTimeoutError,
+    odoo_unreachable,
+)
 from ..performance import select_field_attributes
 from .faults import _fault_as_execution_error
 
@@ -126,6 +131,10 @@ class OdooConnectionOrmMixin:
             # Transport-level (dropped socket, proxy error, DNS): retryable, so
             # keep it a bare OdooConnectionError. See OdooExecutionError.
             logger.error(f"Error during {method} on {model}: {e}")
+            if isinstance(e, OSError):
+                plain = odoo_unreachable(self._base_url, e)
+                if plain is not None:
+                    raise plain from e
             sanitized_message = ErrorSanitizer.sanitize_message(str(e))
             raise OdooConnectionError(f"Operation failed: {sanitized_message}") from e
 
