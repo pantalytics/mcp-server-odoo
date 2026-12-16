@@ -192,3 +192,32 @@ async def test_same_connection_calls_are_serialized():
         f"same-connection transport ran {max_in_flight} calls at once; "
         "the per-connection lock failed to serialize them"
     )
+
+
+@pytest.mark.asyncio
+async def test_per_call_wrappers_over_one_connection_share_its_lock():
+    """The admin wraps the cached connection in a new proxy on every call.
+    Keyed on the proxy, each call got its own lock and the transport's own
+    threading lock queued them in worker threads instead. `transport_owner`
+    names the real connection, so the calls take turns on the loop."""
+    from mcp_server_odoo.tools._common import _lock_for, run_blocking
+
+    inner = object.__new__(OdooConnection)
+
+    class Proxy:
+        def __init__(self, wrapped):
+            self.transport_owner = wrapped
+
+    first, second = Proxy(inner), Proxy(inner)
+    assert _lock_for(first) is _lock_for(second)
+
+    spans = []
+
+    def slow(tag):
+        start = time.monotonic()
+        time.sleep(0.1)
+        spans.append((start, time.monotonic()))
+
+    await asyncio.gather(run_blocking(first, slow, 1), run_blocking(second, slow, 2))
+    (a0, a1), (b0, b1) = sorted(spans)
+    assert b0 >= a1, "calls through two proxies of one connection overlapped"

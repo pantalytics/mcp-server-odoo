@@ -96,6 +96,11 @@ T = TypeVar("T")
 # across tenants — the whole point of task #759 — without introducing a new
 # cross-tenant bottleneck.
 #
+# A wrapper that is new on every call (the admin's per-call tracking proxy)
+# would get a lock of its own each time and serialize nothing. Such a wrapper
+# names the object that owns the transport as `transport_owner`; the lock is
+# keyed on that. A plain connection has no such attribute and keys on itself.
+#
 # A WeakKeyDictionary lets the lock disappear when the connection is evicted/
 # garbage-collected, so nothing leaks as tenants come and go.
 _connection_locks: "WeakKeyDictionary[Any, asyncio.Lock]" = WeakKeyDictionary()
@@ -108,10 +113,11 @@ def _lock_for(connection: Any) -> asyncio.Lock:
     running loop on first use, which is exactly the loop the tool handlers run
     on, so creating it here (inside an async handler) is safe.
     """
-    lock = _connection_locks.get(connection)
+    owner = getattr(connection, "transport_owner", connection)
+    lock = _connection_locks.get(owner)
     if lock is None:
         lock = asyncio.Lock()
-        _connection_locks[connection] = lock
+        _connection_locks[owner] = lock
     return lock
 
 
