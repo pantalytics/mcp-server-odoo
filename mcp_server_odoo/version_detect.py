@@ -21,10 +21,12 @@ import logging
 import re
 import xmlrpc.client
 from typing import Literal, Optional, Tuple
+from urllib.parse import urljoin, urlparse
 
 from curl_cffi import requests as cffi_requests
 from curl_cffi.requests.errors import RequestsError
 
+from .safe_fetch import fetch_blocked
 from .xmlrpc_transport import transport_for_url
 
 logger = logging.getLogger(__name__)
@@ -84,6 +86,19 @@ def _detect_via_xmlrpc(url: str, timeout: int) -> Optional[Tuple[Literal["json2"
     return _api_version_for(major), server_version
 
 
+_MAX_REDIRECTS = 3
+
+
+def _redirect_allowed(current: str, nxt: str) -> bool:
+    """A redirect on the same host (http to https, a port) or to a public host."""
+    a, b = urlparse(current), urlparse(nxt)
+    if b.scheme not in ("http", "https"):
+        return False
+    if (a.hostname or "").lower() == (b.hostname or "").lower():
+        return True
+    return not fetch_blocked(b.hostname)
+
+
 def _detect_via_web_version(
     url: str, timeout: int
 ) -> Optional[Tuple[Literal["json2", "xmlrpc"], str]]:
@@ -95,13 +110,27 @@ def _detect_via_web_version(
 
     Returns None if the endpoint also blocks us or the response is unusable.
     """
+    target = f"{url}/web/version"
     try:
-        resp = cffi_requests.get(
-            f"{url}/web/version",
-            impersonate="chrome",
-            timeout=timeout,
-            allow_redirects=True,
-        )
+        for _hop in range(_MAX_REDIRECTS + 1):
+            # SSRF: callers check only the host they were given, so a redirect
+            # is followed by hand and only to a host that is safe to dial.
+            resp = cffi_requests.get(
+                target,
+                impersonate="chrome",
+                timeout=timeout,
+                allow_redirects=False,
+            )
+            if resp.status_code not in (301, 302, 303, 307, 308):
+                break
+            location = resp.headers.get("location") if resp.headers else None
+            nxt = urljoin(target, location) if location else None
+            if not nxt or not _redirect_allowed(target, nxt):
+                logger.info(f"/web/version at {url} redirected to an unchecked host; not followed")
+                return None
+            target = nxt
+        else:
+            return None
     except RequestsError as e:
         logger.info(f"/web/version probe failed at {url}: {e}")
         return None
