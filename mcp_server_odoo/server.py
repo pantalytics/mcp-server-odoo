@@ -158,6 +158,36 @@ def _refuse_page_path(url: str) -> None:
             )
 
 
+_SETTING_ADVICE = (
+    ("Odoo has no database named", "Check ODOO_DB (leave it empty on Odoo.sh)."),
+    ("Odoo could not tell which database to use", "Set ODOO_DB to your database name."),
+    ("Odoo 19 and later need an API key", "Set ODOO_API_KEY."),
+)
+
+
+def _standalone_advice(error: OdooConnectionError, config: OdooConfig) -> OdooConnectionError:
+    """Add the setting to change to a connection error, for this server only.
+
+    The connection classes are a library the hosted product uses too, where
+    there are no environment variables, so their sentences name none. Here
+    the person starting the server set them, so say which one.
+    """
+    message = str(error)
+    for start, advice in _SETTING_ADVICE:
+        if message.startswith(start):
+            return OdooConnectionError(f"{message} {advice}")
+    if (
+        config.api_version == "xmlrpc"
+        and config.api_key
+        and not config.username
+        and message.startswith("Authentication failed")
+    ):
+        return OdooConnectionError(
+            "Odoo 14 to 18 also needs ODOO_USER: the login of the user who made this API key."
+        )
+    return error
+
+
 class OdooMCPServer:
     """Main MCP server class for Odoo integration.
 
@@ -230,8 +260,11 @@ class OdooMCPServer:
                         )
 
                     # Connect and authenticate
-                    self.connection.connect()
-                    self.connection.authenticate()
+                    try:
+                        self.connection.connect()
+                        self.connection.authenticate()
+                    except OdooConnectionError as e:
+                        raise _standalone_advice(e, self.config) from None
 
                 logger.info(f"Successfully connected to Odoo at {self.config.url}")
 

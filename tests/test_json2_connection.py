@@ -273,7 +273,9 @@ class TestOdooJSON2Lifecycle:
         conn._client.headers = {}
         conn.config.api_key = None
 
-        with pytest.raises(OdooConnectionError, match="API key required"):
+        with pytest.raises(
+            OdooConnectionError, match="Odoo 19 and later need an API key to connect."
+        ):
             conn.authenticate()
 
     def test_authenticate_non_ascii_api_key_is_named(self, connected_json2):
@@ -324,7 +326,9 @@ class TestOdooJSON2Lifecycle:
             conn.authenticate()
 
     def test_authenticate_names_a_missing_database(self, connected_json2):
-        """A wrong ODOO_DB got Odoo's raw 'No database is selected' HTML page."""
+        """A wrong database name got Odoo's raw 'No database is selected' HTML
+        page. The sentence is pinned: admin passes it through to a hosted member,
+        so it names no setting (the standalone server adds ODOO_DB itself)."""
         conn, mock_client = connected_json2
         conn._authenticated = False
         conn.config.database = "nope"
@@ -335,8 +339,7 @@ class TestOdooJSON2Lifecycle:
         with pytest.raises(OdooConnectionError) as exc_info:
             conn.authenticate()
         message = str(exc_info.value)
-        assert message.startswith("Odoo has no database named 'nope' at this address.")
-        assert "ODOO_DB" in message and "<" not in message
+        assert message == "Odoo has no database named 'nope' at this address."
 
     def test_authenticate_without_a_database_asks_for_one(self, connected_json2):
         conn, mock_client = connected_json2
@@ -344,8 +347,9 @@ class TestOdooJSON2Lifecycle:
         conn.config.database = None
         mock_client.post.return_value = _error_response(404, text="<html>Not Found</html>")
 
-        with pytest.raises(OdooConnectionError, match="Set ODOO_DB to your database name"):
+        with pytest.raises(OdooConnectionError) as exc_info:
             conn.authenticate()
+        assert str(exc_info.value) == "Odoo could not tell which database to use at this address."
 
     def test_context_manager(self, json2_config):
         with (

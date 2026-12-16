@@ -361,9 +361,7 @@ class OdooJSON2Connection(Json2OrmMixin):
             raise OdooConnectionError("Not connected. Call connect() first.")
 
         if not self.config.api_key:
-            raise OdooConnectionError(
-                "API key required for JSON/2 authentication. Set ODOO_API_KEY."
-            )
+            raise OdooConnectionError("Odoo 19 and later need an API key to connect.")
 
         # Resolve database (optional for single-db instances like odoo.sh)
         self._database = database or self.config.database
@@ -406,17 +404,17 @@ class OdooJSON2Connection(Json2OrmMixin):
         except OdooExecutionError as e:
             # res.users/context_get exists on every Odoo, so a 404 here is Odoo
             # saying it picked no database (its "No database is selected" HTML
-            # page), not a missing route. Say which setting to fix.
+            # page), not a missing route. The sentence names no setting: the
+            # hosted product calls it something else, and the standalone
+            # server adds its own advice (server._standalone_advice).
             if e.status_code != 404:
                 raise
             if self._database:
                 raise OdooConnectionError(
-                    f"Odoo has no database named '{self._database}' at this address. "
-                    "Check ODOO_DB (leave it empty on Odoo.sh)."
+                    f"Odoo has no database named '{self._database}' at this address."
                 ) from None
             raise OdooConnectionError(
-                "Odoo could not tell which database to use at this address. "
-                "Set ODOO_DB to your database name."
+                "Odoo could not tell which database to use at this address."
             ) from None
         except OdooConnectionError:
             raise
