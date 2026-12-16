@@ -136,8 +136,10 @@ class BinaryToolsMixin:
                         "Dropbox direct link, S3 pre-signed URL, etc.) and pass the URL."
                     )
                 # --- Validate record exists ---
+                # Not ["id"]: Odoo answers a read of only the id with the id
+                # itself, for a record that does not exist too.
                 existing = await run_blocking(
-                    connection, connection.read, model, [record_id], ["id"]
+                    connection, connection.read, model, [record_id], ["display_name"]
                 )
                 if not existing:
                     raise NotFoundError(f"Record not found: {model} with ID {record_id}")

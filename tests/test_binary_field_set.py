@@ -21,7 +21,10 @@ def _connection(seen):
 
     def read(model, ids, fields=None):
         seen.append(("read", _common._BINARY_UPLOAD_SEMAPHORE._value))
-        return [{"id": 1}] if ids == [1] else []
+        # Like Odoo: a read of only the id answers for a missing record too.
+        if fields == ["id"]:
+            return [{"id": i} for i in ids]
+        return [{"id": 1, "display_name": "Acme"}] if ids == [1] else []
 
     def fields_get(model):
         seen.append(("fields_get", _common._BINARY_UPLOAD_SEMAPHORE._value))
