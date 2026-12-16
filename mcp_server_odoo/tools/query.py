@@ -35,8 +35,9 @@ from .field_hints import domain_field_names, unknown_fields_hint
 # What one record_search answer may hold, in characters of JSON. The record
 # count alone was no cap: 500 records of ir.model.fields with every field came
 # to 736 KB, more than a client keeps in context, so the answer was dropped
-# with no way to continue. About 20k tokens.
-SEARCH_ANSWER_BUDGET = 80_000
+# with no way to continue. Counted on compact JSON; the answer the client
+# gets is indented, about a third larger, so this lands near 80 KB there.
+SEARCH_ANSWER_BUDGET = 60_000
 
 
 def cut_to_budget(
