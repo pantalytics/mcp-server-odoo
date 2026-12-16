@@ -207,14 +207,7 @@ class TestWizardFollowup:
         mock_connection.call_method.side_effect = [PAYMENT_ACTION, True]
         mock_connection.create.return_value = 77
         mock_connection.read.side_effect = [
-            [
-                {
-                    "id": 57,
-                    "name": "INV/2026/00057",
-                    "amount_residual": 65.0,
-                    "currency_id": [1, "EUR"],
-                }
-            ],
+            [{"id": 77, "payment_difference": 15.0, "currency_id": [1, "EUR"]}],
             [{"id": 57, "name": "INV/2026/00057", "amount_residual": 15.0}],
         ]
 
@@ -222,7 +215,7 @@ class TestWizardFollowup:
             "account.move", "action_register_payment", ids=[57], decision={"amount": 50.0}
         )
 
-        assert "Payment of 50.00 registered." in result["message"]
+        assert "Payment of 50.00 EUR registered." in result["message"]
         assert "Left to pay: INV/2026/00057: 15.0." in result["message"]
         mock_connection.read.assert_called_with("account.move", [57], ["name", "amount_residual"])
 

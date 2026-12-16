@@ -170,8 +170,10 @@ def _apply_register_payment(
     vals = {k: v for k, v in data.items() if v is not None}
     overpay = vals.pop("overpay", False)
     amount = vals.get("amount")
-    extra = _check_overpayment(connection, origin_model, origin_ids, amount, overpay)
     wiz_id = connection.create("account.payment.register", vals, context=ctx)
+    extra, currency = _check_overpayment(
+        connection, wiz_id, origin_model, origin_ids, amount, overpay
+    )
     # Pass ctx to the completion call too: action_create_payments reads the
     # wizard's own fields so it works without it, but a wizard completion can
     # read env.context (as stock's backorder process() does), so keep the
@@ -179,9 +181,13 @@ def _apply_register_payment(
     result = connection.call_method(
         "account.payment.register", "action_create_payments", ids=[wiz_id], context=ctx
     )
-    paid = "Payment registered." if amount is None else f"Payment of {amount:,.2f} registered."
+    paid = (
+        "Payment registered."
+        if amount is None
+        else f"Payment of {_money(amount, currency)} registered."
+    )
     if extra > 0:
-        paid += f" That is {extra:,.2f} more than was open; it stays as credit."
+        paid += f" That is {_money(extra, currency)} more than was open; it stays as credit."
     return {
         "completion_method": "action_create_payments",
         "result": result,
@@ -189,43 +195,74 @@ def _apply_register_payment(
     }
 
 
+def _money(value: float, currency: str) -> str:
+    return f"{value:,.2f} {currency}" if currency else f"{value:,.2f}"
+
+
 def _check_overpayment(
     connection: OdooConnectionProtocol,
+    wiz_id: int,
     model: str,
     ids: List[int],
     amount: Optional[float],
     overpay: bool,
-) -> float:
-    """Refuse an amount above what is open on the invoices, unless asked for.
+) -> tuple:
+    """Refuse an amount above what is open, unless asked for.
 
     Odoo books any amount and keeps the rest as credit, so a misread amount
     (a decimal separator, a digit too many) moved money and the answer read
-    as a clean full payment. Returns the amount paid above the open total
-    (0 when not above it, or when the open amount cannot be read).
+    as a clean full payment. The wizard is asked, not the invoices: its
+    ``payment_difference`` is what is open minus the amount, both in the
+    payment's currency (the journal's), converted at the payment date the
+    way Odoo's own form does it. Adding up ``amount_residual`` compared a
+    payment in one currency with invoices in another.
+
+    Returns ``(extra, currency)``: the amount paid above what was open (0 when
+    not above it, or when the wizard cannot say) and the payment's currency.
     """
-    if amount is None or model != "account.move" or not ids:
-        return 0.0
+    if amount is None:
+        return 0.0, ""
     try:
-        moves = connection.read(model, ids, ["name", "amount_residual", "currency_id"])
-    except Exception:
-        return 0.0
-    if not isinstance(moves, list) or not moves or not all(isinstance(m, dict) for m in moves):
-        return 0.0
-    currencies = {str(m.get("currency_id")) for m in moves}
-    if len(currencies) > 1:
-        return 0.0  # open amounts in different currencies do not add up
-    open_total = sum(abs(float(m.get("amount_residual") or 0.0)) for m in moves)
-    extra = round(amount - open_total, 2)
-    if extra <= 0:
-        return 0.0
-    if not overpay:
-        names = ", ".join(str(m.get("name") or m.get("id")) for m in moves)
-        verb = "has" if len(moves) == 1 else "have"
-        raise ValidationError(
-            f"{names} {verb} {open_total:,.2f} open; the amount is {amount:,.2f}. "
-            "Nothing was paid. To keep the difference as credit, add overpay: true."
+        wizard = connection.read(
+            "account.payment.register", [wiz_id], ["payment_difference", "currency_id"]
         )
-    return extra
+    except Exception:
+        return 0.0, ""
+    if not isinstance(wizard, list) or not wizard or not isinstance(wizard[0], dict):
+        return 0.0, ""
+    currency_field = wizard[0].get("currency_id")
+    currency = (
+        str(currency_field[1])
+        if isinstance(currency_field, (list, tuple)) and len(currency_field) > 1
+        else ""
+    )
+    difference = wizard[0].get("payment_difference")
+    if not isinstance(difference, (int, float)):
+        return 0.0, currency
+    extra = round(-float(difference), 2)
+    if extra <= 0:
+        return 0.0, currency
+    if not overpay:
+        open_amount = round(float(amount) + float(difference), 2)
+        names = _record_names(connection, model, ids)
+        verb = "has" if len(ids) == 1 else "have"
+        raise ValidationError(
+            f"{names} {verb} {_money(open_amount, currency)} open; the amount is "
+            f"{_money(float(amount), currency)}. Nothing was paid. "
+            "To keep the difference as credit, add overpay: true."
+        )
+    return extra, currency
+
+
+def _record_names(connection: OdooConnectionProtocol, model: str, ids: List[int]) -> str:
+    """The invoices' numbers for a refusal, or "These records" when unreadable."""
+    try:
+        rows = connection.read(model, ids, ["display_name"])
+    except Exception:
+        rows = None
+    if isinstance(rows, list) and rows and all(isinstance(r, dict) for r in rows):
+        return ", ".join(str(r.get("display_name") or r.get("id")) for r in rows)
+    return "These records"
 
 
 def _left_to_pay(connection: OdooConnectionProtocol, model: str, ids: List[int]) -> str:

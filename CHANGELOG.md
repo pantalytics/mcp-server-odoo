@@ -38,6 +38,11 @@ covers it and everything below.
   `/web`) is refused with the address to use.
 - The per-connection lock is keyed on `transport_owner` when a connection
   wrapper sets it (extension contract), so per-call proxies share one lock.
+- `payment_register` refuses an amount above what is still open, unless the
+  decision says `overpay: true` (the difference stays as credit). Odoo's own
+  wizard decides what is open, in the payment's currency at the payment date,
+  so a payment from a journal in another currency is compared in that
+  currency. The answer names the currency.
 
 ### Fixed
 - An expired or revoked API key on Odoo 19+ says so ("Make a new one in Odoo
