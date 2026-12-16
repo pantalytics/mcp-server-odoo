@@ -4,6 +4,7 @@ Split out of tests/test_server_foundation.py to keep file sizes manageable.
 """
 
 import asyncio
+import logging
 import os
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -208,6 +209,24 @@ class TestMainEntry:
 
                 assert exit_code == 0
                 mock_server_class.assert_called_once()
+
+    def test_start_error_is_one_sentence_without_a_traceback(self, monkeypatch, capsys, caplog):
+        """A start error says what to fix; a traceback above it hid the sentence."""
+        from mcp_server_odoo.__main__ import main
+        from mcp_server_odoo.exceptions import OdooConnectionError
+
+        monkeypatch.setenv("ODOO_URL", "http://localhost:8069")
+        monkeypatch.setenv("ODOO_API_KEY", "test_key")
+        sentence = "Odoo has no database named 'nope' at this address. Check ODOO_DB."
+        with (
+            patch("mcp_server_odoo.__main__.OdooMCPServer"),
+            patch("asyncio.run", side_effect=OdooConnectionError(sentence)),
+            caplog.at_level(logging.INFO),
+        ):
+            assert main([]) == 1
+
+        assert capsys.readouterr().err.strip().endswith(f"Error: {sentence}")
+        assert not [r for r in caplog.records if r.exc_info and r.levelno > logging.DEBUG]
 
 
 class TestFastMCPApp:

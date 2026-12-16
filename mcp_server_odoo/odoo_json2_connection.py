@@ -403,6 +403,21 @@ class OdooJSON2Connection(Json2OrmMixin):
                 f"Authenticated via JSON/2 as UID {self._uid} on database '{self._database}'"
             )
 
+        except OdooExecutionError as e:
+            # res.users/context_get exists on every Odoo, so a 404 here is Odoo
+            # saying it picked no database (its "No database is selected" HTML
+            # page), not a missing route. Say which setting to fix.
+            if e.status_code != 404:
+                raise
+            if self._database:
+                raise OdooConnectionError(
+                    f"Odoo has no database named '{self._database}' at this address. "
+                    "Check ODOO_DB (leave it empty on Odoo.sh)."
+                ) from None
+            raise OdooConnectionError(
+                "Odoo could not tell which database to use at this address. "
+                "Set ODOO_DB to your database name."
+            ) from None
         except OdooConnectionError:
             raise
         except Exception as e:

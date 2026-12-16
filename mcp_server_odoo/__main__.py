@@ -18,6 +18,8 @@ import sys
 from typing import Optional
 
 from .config import load_config
+from .error_handling import ConfigurationError
+from .exceptions import OdooConnectionError
 from .server import SERVER_VERSION, OdooMCPServer
 
 
@@ -119,6 +121,12 @@ For more information, visit: https://github.com/ivnvxd/mcp-server-odoo""",
         # Configuration errors
         print(f"Configuration error: {e}", file=sys.stderr)
         print("\nPlease check your environment variables or .env file", file=sys.stderr)
+        return 1
+
+    except (OdooConnectionError, ConfigurationError) as e:
+        # The sentence says what to fix; a traceback above it only hides it.
+        logging.debug("Start failed", exc_info=True)
+        print(f"Error: {e}", file=sys.stderr)
         return 1
 
     except Exception as e:

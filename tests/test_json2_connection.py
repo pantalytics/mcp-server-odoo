@@ -323,6 +323,30 @@ class TestOdooJSON2Lifecycle:
         with pytest.raises(OdooConnectionError, match="could not retrieve user ID"):
             conn.authenticate()
 
+    def test_authenticate_names_a_missing_database(self, connected_json2):
+        """A wrong ODOO_DB got Odoo's raw 'No database is selected' HTML page."""
+        conn, mock_client = connected_json2
+        conn._authenticated = False
+        conn.config.database = "nope"
+        mock_client.post.return_value = _error_response(
+            404, text="<!DOCTYPE html><title>404 Not Found</title><p>No database is selected"
+        )
+
+        with pytest.raises(OdooConnectionError) as exc_info:
+            conn.authenticate()
+        message = str(exc_info.value)
+        assert message.startswith("Odoo has no database named 'nope' at this address.")
+        assert "ODOO_DB" in message and "<" not in message
+
+    def test_authenticate_without_a_database_asks_for_one(self, connected_json2):
+        conn, mock_client = connected_json2
+        conn._authenticated = False
+        conn.config.database = None
+        mock_client.post.return_value = _error_response(404, text="<html>Not Found</html>")
+
+        with pytest.raises(OdooConnectionError, match="Set ODOO_DB to your database name"):
+            conn.authenticate()
+
     def test_context_manager(self, json2_config):
         with (
             patch.object(OdooJSON2Connection, "connect") as mock_connect,
