@@ -304,6 +304,24 @@ def _live_handler():
     return handler, int(major.group(1)) if major else 0
 
 
+# The subtype comes back under Odoo's own name, and Odoo 20 renamed both.
+_SUBTYPE_NAMES = {
+    False: {"comment": "Discussions", "note": "Note"},  # Odoo 14-19
+    True: {"comment": "Messages", "note": "Notes"},  # Odoo 20
+}
+
+
+def test_subtype_description_names_both_spellings():
+    """The result schema says which name the subtype has on which Odoo."""
+    from mcp_server_odoo.schemas import PostMessageResult
+
+    description = PostMessageResult.model_fields["subtype"].description
+    for names in _SUBTYPE_NAMES.values():
+        for name in names.values():
+            assert f"'{name}'" in description
+    assert "Odoo 20" in description
+
+
 def _ensure_test_partner(conn, name: str, email: str) -> int:
     ids = conn.search("res.partner", [("name", "=", name)], limit=1)
     if ids:
@@ -315,7 +333,7 @@ def _ensure_test_partner(conn, name: str, email: str) -> int:
 @pytest.mark.asyncio
 async def test_integration_note_is_silent():
     """A pure note (mt_note, no recipients) creates 0 notifications, 0 mail.mail."""
-    handler, _ = _live_handler()
+    handler, major = _live_handler()
     partner_id = _ensure_test_partner(handler.connection, "post_message_test", "test@example.com")
 
     result = await handler._handle_post_message_tool(
@@ -325,7 +343,7 @@ async def test_integration_note_is_silent():
         subtype_xmlid="mail.mt_note",
     )
     assert result["success"] is True
-    assert result["subtype"] == "Note"
+    assert result["subtype"] == _SUBTYPE_NAMES[major >= 20]["note"]
     assert result["notifications"] == []
     assert "outlook_pro_message_id" in result
 
@@ -334,7 +352,7 @@ async def test_integration_note_is_silent():
 @pytest.mark.asyncio
 async def test_integration_message_with_partner_notifies_them():
     """Message with explicit recipient creates a notification."""
-    handler, _ = _live_handler()
+    handler, major = _live_handler()
     partner_id = _ensure_test_partner(handler.connection, "post_message_test", "test@example.com")
     rcpt_id = _ensure_test_partner(handler.connection, "post_message_rcpt", "rcpt@example.com")
 
@@ -345,7 +363,7 @@ async def test_integration_message_with_partner_notifies_them():
         partner_ids=[rcpt_id],
     )
     assert result["success"] is True
-    assert result["subtype"] == "Discussions"
+    assert result["subtype"] == _SUBTYPE_NAMES[major >= 20]["comment"]
     assert any(n["partner_id"] == rcpt_id for n in result["notifications"])
 
 

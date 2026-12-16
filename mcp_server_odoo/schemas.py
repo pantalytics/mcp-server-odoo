@@ -225,7 +225,10 @@ class PostMessageResult(BaseModel):
     message_id: int = Field(description="ID of the created mail.message")
     subtype: Optional[str] = Field(
         default=None,
-        description="Subtype name — e.g. 'Discussions' (mt_comment) or 'Note' (mt_note)",
+        description=(
+            "Odoo's name for the subtype: 'Discussions' (mt_comment) or 'Note' "
+            "(mt_note) on Odoo 14-19, 'Messages' and 'Notes' on Odoo 20"
+        ),
     )
     body_preview: Optional[str] = Field(
         default=None,
