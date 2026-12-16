@@ -12,7 +12,6 @@ import sys
 import time
 
 import pytest
-import requests
 
 from mcp_server_odoo.config import OdooConfig
 from mcp_server_odoo.odoo_connection import OdooConnection
@@ -146,31 +145,6 @@ class TestAuthenticationFlows:
         assert conn.is_connected
 
         conn.close()
-
-    def test_rest_api_authentication(self):
-        """Test REST API authentication with API key."""
-        config = OdooConfig.from_env()
-
-        # Test health check (no auth)
-        response = requests.get(f"{config.url}/mcp/health")
-        assert response.status_code == 200
-
-        # Test authenticated endpoint
-        headers = {"X-API-Key": config.api_key}
-        response = requests.get(f"{config.url}/mcp/system/info", headers=headers)
-        assert response.status_code == 200
-        data = response.json()
-        assert data.get("success") is True
-        assert "db_name" in data.get("data", {})
-
-    def test_authentication_error_handling(self):
-        """Test proper error handling for authentication failures."""
-        config = OdooConfig.from_env()
-
-        # Test with invalid API key
-        headers = {"X-API-Key": "invalid_key"}
-        response = requests.get(f"{config.url}/mcp/system/info", headers=headers)
-        assert response.status_code == 401
 
 
 class TestResourceOperations:

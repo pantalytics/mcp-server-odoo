@@ -12,14 +12,6 @@ from mcp_server_odoo.config import OdooConfig
 # Load .env file for tests
 load_dotenv()
 
-# Import model discovery helper
-try:
-    from tests.helpers.model_discovery import ModelDiscovery
-
-    MODEL_DISCOVERY_AVAILABLE = True
-except ImportError:
-    MODEL_DISCOVERY_AVAILABLE = False
-
 
 def is_odoo_server_available(host: str = "localhost", port: int = 8069) -> bool:
     """Check if Odoo server is available at the given host and port."""
@@ -139,6 +131,26 @@ def rate_limit_delay(request):
     yield
 
 
+def live_connection(config: OdooConfig, **kwargs):
+    """The connection class the server itself would pick for this Odoo.
+
+    load_config() and OdooConfig.from_env() leave api_version at 'auto'; the
+    server resolves it by asking the Odoo. A live test that read 'auto' as
+    XML-RPC tested Odoo 19 over the transport no customer on 19 uses.
+    """
+    if config.api_version == "auto":
+        from mcp_server_odoo.version_detect import detect_api_version
+
+        config.api_version = detect_api_version(config.url)[0]
+    if config.api_version == "json2":
+        from mcp_server_odoo.odoo_json2_connection import OdooJSON2Connection
+
+        return OdooJSON2Connection(config, **kwargs)
+    from mcp_server_odoo.odoo_connection import OdooConnection
+
+    return OdooConnection(config, **kwargs)
+
+
 @pytest.fixture
 def odoo_server_required():
     """Fixture that skips test if Odoo server is not available."""
@@ -181,7 +193,8 @@ def test_config_with_server_check(odoo_server_required) -> OdooConfig:
     return OdooConfig(
         url=odoo_url,
         api_key=os.getenv("ODOO_API_KEY"),
-        database=os.getenv("ODOO_DB"),  # DB can be auto-detected
+        username=os.getenv("ODOO_USER") or None,  # Odoo 14-18 needs the login with a key
+        database=os.getenv("ODOO_DB"),
         log_level=os.getenv("ODOO_MCP_LOG_LEVEL", "INFO"),
         default_limit=int(os.getenv("ODOO_MCP_DEFAULT_LIMIT", "10")),
         max_limit=int(os.getenv("ODOO_MCP_MAX_LIMIT", "100")),
@@ -196,86 +209,8 @@ def odoo_connection(test_config_with_server_check):
     Factory fixture: creates OdooJSON2Connection or OdooConnection based on
     ODOO_API_VERSION env var. Connects and authenticates before yielding.
     """
-    config = test_config_with_server_check
-
-    if config.api_version == "json2":
-        from mcp_server_odoo.odoo_json2_connection import OdooJSON2Connection
-
-        conn = OdooJSON2Connection(config)
-    else:
-        from mcp_server_odoo.odoo_connection import OdooConnection
-
-        conn = OdooConnection(config)
-
+    conn = live_connection(test_config_with_server_check)
     conn.connect()
     conn.authenticate()
     yield conn
     conn.disconnect()
-
-
-# MCP Model Discovery Fixtures
-# These fixtures help make tests model-agnostic by discovering
-# and adapting to whatever models are currently available
-
-
-@pytest.fixture
-def model_discovery():
-    """Create a model discovery helper.
-
-    Creates a fresh discovery instance for each test.
-    """
-    if not MODEL_DISCOVERY_AVAILABLE:
-        pytest.skip("Model Discovery not available")
-
-    if not ODOO_SERVER_AVAILABLE:
-        pytest.skip("Odoo server not available")
-
-    # Create config for discovery
-    config = OdooConfig(
-        url=os.getenv("ODOO_URL"),
-        api_key=os.getenv("ODOO_API_KEY"),
-        database=os.getenv("ODOO_DB"),
-    )
-
-    discovery = ModelDiscovery(config)
-    return discovery
-
-
-@pytest.fixture
-def readable_model(model_discovery):
-    """Get a model with read permission.
-
-    Skips test if no readable models are available.
-    """
-    return model_discovery.require_readable_model()
-
-
-@pytest.fixture
-def writable_model(model_discovery):
-    """Get a model with write permission.
-
-    Skips test if no writable models are available.
-    """
-    return model_discovery.require_writable_model()
-
-
-@pytest.fixture
-def disabled_model(model_discovery):
-    """Get a model name that is NOT enabled.
-
-    Returns a model that should fail access checks.
-    """
-    return model_discovery.get_disabled_model()
-
-
-@pytest.fixture
-def test_models(model_discovery):
-    """Get commonly available models for testing.
-
-    Returns a list of models that are commonly enabled,
-    or skips if none are available.
-    """
-    models = model_discovery.get_common_models()
-    if not models:
-        models = [model_discovery.require_readable_model()]
-    return models

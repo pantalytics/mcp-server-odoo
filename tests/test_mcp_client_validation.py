@@ -37,6 +37,10 @@ except ImportError:
     MCPTestClient = None
     check_server_capabilities = None
 
+# The server's own resources: odoo:// for records, skill:// for the bundled
+# skills, and the one MCP App's form (ui://odoo/register-payment.html).
+RESOURCE_SCHEMES = ("odoo://", "skill://", "ui://odoo/")
+
 # Test configuration
 TEST_CONFIG = {
     "ODOO_URL": os.getenv("ODOO_URL", "http://localhost:8069"),
@@ -98,7 +102,7 @@ class TestMCPProtocolCompliance:
                 assert isinstance(resource, Resource)
                 assert hasattr(resource, "uri")
                 assert hasattr(resource, "name")
-                assert resource.uri.startswith("odoo://")
+                assert resource.uri.startswith(RESOURCE_SCHEMES)
 
     @pytest.mark.asyncio
     async def test_resource_templates(self, test_env):
@@ -117,7 +121,7 @@ class TestMCPProtocolCompliance:
             # If we do have resources, validate their format
             if resources:
                 for resource in resources:
-                    assert resource.uri.startswith("odoo://")
+                    assert resource.uri.startswith(RESOURCE_SCHEMES)
                     assert hasattr(resource, "name")
 
     @pytest.mark.asyncio
@@ -225,9 +229,8 @@ class TestMCPProtocolCompliance:
                     assert isinstance(resource.description, str)
 
                 # Validate URI format
-                assert resource.uri.startswith("odoo://")
-                parts = resource.uri[7:].split("/")
-                assert len(parts) >= 1  # At least model name
+                assert resource.uri.startswith(RESOURCE_SCHEMES)
+                assert resource.uri.split("://", 1)[1]  # a model name or the form
 
     @pytest.mark.asyncio
     async def test_resource_uri_patterns(self, test_env):
@@ -316,13 +319,13 @@ class TestMCPIntegration:
             # Test error scenarios with available features
 
             # 1. Invalid resource URI
-            from mcp.shared.exceptions import McpError
+            from mcp.shared.exceptions import MCPError
 
-            with pytest.raises(McpError):
+            with pytest.raises(MCPError):
                 await connected_client.read_resource("invalid://uri")
 
             # 2. Non-existent resource
-            with pytest.raises(McpError):
+            with pytest.raises(MCPError):
                 await connected_client.read_resource("odoo://res.partner/record/999999999")
 
 
@@ -368,18 +371,8 @@ class TestRealOdooServer:
     @pytest.mark.asyncio
     async def test_real_server_connection(self):
         """Test connection to real Odoo server."""
-        # Skip if no real server
-        try:
-            import urllib.request
-
-            with urllib.request.urlopen(
-                f"{os.getenv('ODOO_URL', 'http://localhost:8069')}/mcp/health", timeout=2
-            ) as response:
-                if response.status != 200:
-                    pytest.skip("Odoo server not available")
-        except Exception:
-            pytest.skip("Odoo server not available")
-
+        # conftest skips this (integration) when no Odoo answers at ODOO_URL;
+        # the /mcp/health route it used to probe was the removed REST module.
         # Test with real server
         client = MCPTestClient()
         async with client.connect() as connected_client:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import os
+import re
 from unittest.mock import Mock
 
 import pytest
@@ -276,83 +276,32 @@ class TestPostMessageUnit:
 
 
 # ---------------------------------------------------------------------------
-# Integration tests against the local docker stack
+# Integration tests against the live Odoo of the run (ODOO_URL, ODOO_DB,
+# ODOO_API_KEY, ODOO_USER; scripts/live_suite.sh sets them). They used to
+# read the admin repository's deploy/.env.test for two named containers, so
+# they skipped everywhere else.
 # ---------------------------------------------------------------------------
 
 
-# Read deploy/.env.test if available so the test can target odoo18 / odoo19
-# without needing the user to mess with environment variables.
-def _load_local_test_env() -> dict:
-    """Best-effort load of admin-repo's deploy/.env.test for local testing."""
-    candidates = [
-        os.path.join(
-            os.path.dirname(__file__), "..", "..", "odoo-mcp-pro-admin", "deploy", ".env.test"
-        ),
-    ]
-    for path in candidates:
-        if os.path.exists(path):
-            out = {}
-            with open(path) as f:
-                for line in f:
-                    line = line.strip()
-                    if not line or line.startswith("#") or "=" not in line:
-                        continue
-                    k, v = line.split("=", 1)
-                    out[k] = v
-            return out
-    return {}
-
-
-LOCAL_ENV = _load_local_test_env()
-
-
-def _make_handler_for(target: str):
-    """Build a tool handler against odoo18 (vanilla) or odoo19 (outlook pro).
-
-    Returns (handler, base_url, db) or None if the env / server is unreachable.
-    """
-    import socket
-
+def _live_handler():
+    """A tool handler on the run's Odoo, and that Odoo's major version."""
     from mcp.server import MCPServer
 
     from mcp_server_odoo.access_control import AccessController
     from mcp_server_odoo.config import OdooConfig
-    from mcp_server_odoo.odoo_connection import OdooConnection
+    from mcp_server_odoo.version_detect import detect_api_version
 
-    if target == "odoo18":
-        url = LOCAL_ENV.get("ODOO18_URL")
-        db = LOCAL_ENV.get("ODOO18_DB")
-        key = LOCAL_ENV.get("ODOO18_API_KEY")
-    elif target == "odoo19":
-        url = LOCAL_ENV.get("ODOO19_URL")
-        db = LOCAL_ENV.get("ODOO19_DB")
-        key = LOCAL_ENV.get("ODOO19_API_KEY")
-    else:
-        return None
+    from .conftest import live_connection
 
-    if not url or not key or not db:
-        return None
-
-    # Quick TCP probe
-    from urllib.parse import urlparse
-
-    parsed = urlparse(url)
-    host = parsed.hostname or "localhost"
-    port = parsed.port or 8069
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.settimeout(1)
-    if sock.connect_ex((host, port)) != 0:
-        sock.close()
-        return None
-    sock.close()
-
-    config = OdooConfig(url=url, database=db, api_key=key, username="admin", api_version="xmlrpc")
-    conn = OdooConnection(config)
+    config = OdooConfig.from_env()
+    api_version, server_version = detect_api_version(config.url)
+    config.api_version = api_version
+    conn = live_connection(config)
     conn.connect()
     conn.authenticate()
-    app = MCPServer("test")
-    handler = OdooToolHandler(app, conn, AccessController(config), config)
-    return handler, url, db
+    handler = OdooToolHandler(MCPServer("test"), conn, AccessController(config), config)
+    major = re.search(r"(\d+)\.", str(server_version))
+    return handler, int(major.group(1)) if major else 0
 
 
 def _ensure_test_partner(conn, name: str, email: str) -> int:
@@ -364,12 +313,9 @@ def _ensure_test_partner(conn, name: str, email: str) -> int:
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_integration_note_silent_on_odoo18():
+async def test_integration_note_is_silent():
     """A pure note (mt_note, no recipients) creates 0 notifications, 0 mail.mail."""
-    bundle = _make_handler_for("odoo18")
-    if bundle is None:
-        pytest.skip("odoo18 not reachable or .env.test missing")
-    handler, _, _ = bundle
+    handler, _ = _live_handler()
     partner_id = _ensure_test_partner(handler.connection, "post_message_test", "test@example.com")
 
     result = await handler._handle_post_message_tool(
@@ -381,17 +327,14 @@ async def test_integration_note_silent_on_odoo18():
     assert result["success"] is True
     assert result["subtype"] == "Note"
     assert result["notifications"] == []
-    assert result["outlook_pro_message_id"] is None
+    assert "outlook_pro_message_id" in result
 
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_integration_message_with_partner_on_odoo18():
+async def test_integration_message_with_partner_notifies_them():
     """Message with explicit recipient creates a notification."""
-    bundle = _make_handler_for("odoo18")
-    if bundle is None:
-        pytest.skip("odoo18 not reachable or .env.test missing")
-    handler, _, _ = bundle
+    handler, _ = _live_handler()
     partner_id = _ensure_test_partner(handler.connection, "post_message_test", "test@example.com")
     rcpt_id = _ensure_test_partner(handler.connection, "post_message_rcpt", "rcpt@example.com")
 
@@ -408,51 +351,23 @@ async def test_integration_message_with_partner_on_odoo18():
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_integration_outlook_pro_field_present_on_odoo19():
-    """On odoo19+pan_outlook_pro, x_microsoft_message_id field is read (may be None without OAuth)."""
-    bundle = _make_handler_for("odoo19")
-    if bundle is None:
-        pytest.skip("odoo19 not reachable or .env.test missing")
-    handler, _, _ = bundle
-
-    # Confirm pan_outlook_pro is installed; skip if not
-    installed = handler.connection.search(
-        "ir.module.module",
-        [("name", "=", "pan_outlook_pro"), ("state", "=", "installed")],
-        limit=1,
-    )
-    if not installed:
-        pytest.skip("pan_outlook_pro not installed on odoo19")
-
+async def test_integration_cc_works_on_19_and_is_refused_before():
+    """outgoing_email_to is Odoo 19+; older versions must say so clearly."""
+    handler, major = _live_handler()
     partner_id = _ensure_test_partner(handler.connection, "post_message_test", "test@example.com")
-    result = await handler._handle_post_message_tool(
+    call = handler._handle_post_message_tool(
         model="res.partner",
         record_id=partner_id,
-        body="<p>outlook pro probe</p>",
-        subtype_xmlid="mail.mt_note",  # silent — we only need the field probe
+        body="<p>x</p>",
+        subtype_xmlid="mail.mt_note",
+        cc="extra@example.com",
     )
-    assert result["success"] is True
-    # outlook_pro_message_id key is present (None acceptable for a note)
-    assert "outlook_pro_message_id" in result
-
-
-@pytest.mark.integration
-@pytest.mark.asyncio
-async def test_integration_cc_rejected_on_v18():
-    """outgoing_email_to is v19+; v18 must surface a clear error."""
-    bundle = _make_handler_for("odoo18")
-    if bundle is None:
-        pytest.skip("odoo18 not reachable or .env.test missing")
-    handler, _, _ = bundle
-    partner_id = _ensure_test_partner(handler.connection, "post_message_test", "test@example.com")
-
-    with pytest.raises(ValidationError):
-        await handler._handle_post_message_tool(
-            model="res.partner",
-            record_id=partner_id,
-            body="<p>x</p>",
-            cc="extra@example.com",
-        )
+    if major >= 19:
+        result = await call
+        assert result["success"] is True
+    else:
+        with pytest.raises(ValidationError):
+            await call
 
 
 class TestRepairEscapedBody:

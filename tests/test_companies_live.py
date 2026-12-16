@@ -24,7 +24,8 @@ import pytest
 from mcp_server_odoo.config import OdooConfig
 from mcp_server_odoo.error_handling import ValidationError
 from mcp_server_odoo.tools import OdooToolHandler
-from mcp_server_odoo.version_detect import detect_api_version
+
+from .conftest import live_connection
 
 pytestmark = [
     pytest.mark.integration,
@@ -38,16 +39,7 @@ pytestmark = [
 
 def _connect():
     config = OdooConfig.from_env()
-    if config.api_version == "auto":
-        config.api_version = detect_api_version(config.url)[0]
-    if config.api_version == "json2":
-        from mcp_server_odoo.odoo_json2_connection import OdooJSON2Connection
-
-        conn = OdooJSON2Connection(config)
-    else:
-        from mcp_server_odoo.odoo_connection import OdooConnection
-
-        conn = OdooConnection(config)
+    conn = live_connection(config)
     conn.connect()
     conn.authenticate()
     return config, conn

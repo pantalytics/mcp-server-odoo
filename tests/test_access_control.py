@@ -20,7 +20,7 @@ from mcp_server_odoo.odoo_connection.orm import OdooConnectionOrmMixin
 from mcp_server_odoo.odoo_json2_orm import Json2OrmMixin
 from mcp_server_odoo.tools._common import validate_access
 
-from .conftest import ODOO_SERVER_AVAILABLE
+from .conftest import live_connection
 
 
 class TestAccessControl:
@@ -81,114 +81,49 @@ class TestAccessControl:
         assert controller.get_enabled_models() == []
 
 
-@pytest.mark.skipif(not ODOO_SERVER_AVAILABLE, reason="Odoo server not available")
-@pytest.mark.xmlrpc_only
-class TestAccessControlIntegration:
-    """Integration tests with real Odoo server."""
+@pytest.mark.integration
+class TestAccessControlLive:
+    """Odoo's own ACLs, asked over the transport the server picks.
+
+    Replaces tests of the removed MCP module's model allowlist (an
+    "enabled models" list and "disabled" models), which no Odoo has any more:
+    they skipped on every run.
+    """
 
     @pytest.fixture
-    def real_config(self):
-        """Create configuration with real credentials."""
-        return OdooConfig(
-            url=os.getenv("ODOO_URL", "http://localhost:8069"),
-            api_key=os.getenv("ODOO_API_KEY"),
-            database=os.getenv("ODOO_DB"),
+    def connection(self):
+        conn = live_connection(OdooConfig.from_env())
+        conn.connect()
+        conn.authenticate()
+        yield conn
+        conn.disconnect()
+
+    def test_admin_may_do_everything_on_contacts(self, connection):
+        controller = AccessController(connection.config, connection=connection)
+        perms = controller.get_model_permissions("res.partner")
+        assert (perms.can_read, perms.can_write, perms.can_create, perms.can_unlink) == (
+            True,
+            True,
+            True,
+            True,
         )
+        controller.validate_model_access("res.partner", "read")
 
-    def test_real_get_enabled_models(self, real_config):
-        """Test getting enabled models from real server."""
-        controller = AccessController(real_config)
+    def test_permissions_are_asked_once_then_cached(self, connection):
+        calls = []
+        real = connection.check_access_rights
 
-        models = controller.get_enabled_models()
+        def counting(model, operation):
+            calls.append((model, operation))
+            return real(model, operation)
 
-        assert isinstance(models, list)
-        print(f"Found {len(models)} enabled models")
-
-        # Just verify we got some models
-        if models:
-            # Print first few models as example
-            for model in models[:3]:
-                print(f"  - {model.get('model', 'unknown')}")
-
-    def test_real_model_permissions(self, real_config, readable_model):
-        """Test getting model permissions from real server."""
-        controller = AccessController(real_config)
-
-        # Use the discovered readable model
-        model_name = readable_model.model
-
-        # Get model permissions
-        perms = controller.get_model_permissions(model_name)
-
-        assert perms.model == model_name
-        assert perms.enabled is True
-        assert perms.can_read is True  # We specifically requested a readable model
-        print(
-            f"{model_name} permissions: read={perms.can_read}, "
-            f"write={perms.can_write}, create={perms.can_create}, "
-            f"unlink={perms.can_unlink}"
-        )
-
-    def test_real_check_operations(self, real_config, readable_model, disabled_model):
-        """Test checking operations on real server."""
-        controller = AccessController(real_config)
-
-        # Check enabled model operations
-        allowed, msg = controller.check_operation_allowed(readable_model.model, "read")
-        print(f"{readable_model.model} read: allowed={allowed}, msg={msg}")
-        assert allowed is True
-
-        # Check a model we know is not enabled
-        allowed, msg = controller.check_operation_allowed(disabled_model, "read")
-        print(f"{disabled_model} read: allowed={allowed}, msg={msg}")
-        assert allowed is False
-
-    def test_real_validate_access(self, real_config, readable_model, disabled_model):
-        """Test access validation on real server."""
-        controller = AccessController(real_config)
-
-        # Should not raise for enabled model with permission
-        try:
-            controller.validate_model_access(readable_model.model, "read")
-            print(f"{readable_model.model} read access validated")
-        except AccessControlError as e:
-            print(f"{readable_model.model} read access denied: {e}")
-
-        # Should raise for non-enabled model
-        with pytest.raises(AccessControlError):
-            controller.validate_model_access(disabled_model, "read")
-
-    def test_real_cache_performance(self, real_config):
-        """Test cache improves performance."""
-        controller = AccessController(real_config)
-
-        import time
-
-        # First call - no cache
-        start = time.time()
-        models1 = controller.get_enabled_models()
-        time1 = time.time() - start
-
-        # Second call - from cache
-        start = time.time()
-        models2 = controller.get_enabled_models()
-        time2 = time.time() - start
-
-        assert models1 == models2
-        assert time2 < time1  # Cache should be faster
-        print(f"First call: {time1:.3f}s, Cached call: {time2:.3f}s")
-
-    def test_real_all_permissions(self, real_config):
-        """Test getting all permissions from real server."""
-        controller = AccessController(real_config)
-
-        all_perms = controller.get_all_permissions()
-
-        print(f"Retrieved permissions for {len(all_perms)} models")
-
-        # Print a sample
-        for model, perms in list(all_perms.items())[:3]:
-            print(f"{model}: read={perms.can_read}, write={perms.can_write}")
+        connection.check_access_rights = counting
+        controller = AccessController(connection.config, connection=connection)
+        first = controller.get_model_permissions("res.country")
+        asked = len(calls)
+        second = controller.get_model_permissions("res.country")
+        assert asked == 4 and len(calls) == asked
+        assert first.can_read and second.can_read
 
 
 class TestAccessControlJSON2:

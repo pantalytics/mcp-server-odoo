@@ -208,7 +208,8 @@ class TestAuthenticationIntegration:
         return OdooConfig(
             url=os.getenv("ODOO_URL", "http://localhost:8069"),
             api_key=os.getenv("ODOO_API_KEY"),
-            database=None,  # Let it auto-select
+            username=os.getenv("ODOO_USER") or None,  # Odoo 14-18: the key's login
+            database=os.getenv("ODOO_DB"),  # no auto-selection on a self-hosted Odoo
         )
 
     @pytest.fixture
@@ -218,7 +219,7 @@ class TestAuthenticationIntegration:
             url=os.getenv("ODOO_URL", "http://localhost:8069"),
             username=os.getenv("ODOO_USER", "admin"),
             password=os.getenv("ODOO_PASSWORD", "admin"),
-            database=None,  # Let it auto-select
+            database=os.getenv("ODOO_DB"),
         )
 
     def test_real_api_key_authentication(self, real_config_api_key):

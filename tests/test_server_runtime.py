@@ -6,13 +6,11 @@ Split out of tests/test_server_foundation.py to keep file sizes manageable.
 import asyncio
 import logging
 import os
-from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
 
 from mcp_server_odoo.config import OdooConfig
-from mcp_server_odoo.odoo_connection import OdooConnectionError
 from mcp_server_odoo.server import SERVER_VERSION, OdooMCPServer
 
 
@@ -74,15 +72,7 @@ ODOO_MCP_LOG_LEVEL=DEBUG
     @pytest.mark.integration
     @pytest.mark.asyncio
     async def test_real_odoo_connection(self):
-        """Test with real Odoo connection using .env credentials.
-
-        This test requires a running Odoo server with valid credentials
-        in the .env file.
-        """
-        # Skip if no .env file exists
-        if not Path(".env").exists():
-            pytest.skip("No .env file found for integration test")
-
+        """Test with real Odoo connection, from ODOO_* (environment or .env)."""
         # Import and reset config to ensure clean state
         from mcp_server_odoo.config import reset_config
 
@@ -97,32 +87,14 @@ ODOO_MCP_LOG_LEVEL=DEBUG
         if not os.getenv("ODOO_URL"):
             pytest.skip("ODOO_URL not set in environment")
 
-        server = None
         try:
-            # Create server with real config
+            # A failure here is a finding, not a skip: the run asked for a live
+            # Odoo, and conftest already skips this test when none answers.
             server = OdooMCPServer()
-
-            # Test connection
             server._ensure_connection()
-
-            # If we get here, connection was successful
             assert server.connection is not None
-
-            # Clean up
             server._cleanup_connection()
-
-        except OdooConnectionError as e:
-            # Connection errors are expected if Odoo is not running
-            pytest.skip(f"Integration test skipped (Odoo not available): {e}")
-        except Exception as e:
-            # Other exceptions might indicate a test issue
-            import traceback
-
-            pytest.skip(
-                f"Integration test skipped (unexpected error): {type(e).__name__}: {e}\n{traceback.format_exc()}"
-            )
         finally:
-            # Always reset config for other tests
             reset_config()
 
 

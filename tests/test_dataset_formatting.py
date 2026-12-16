@@ -7,21 +7,18 @@ import pytest
 
 from mcp_server_odoo.config import get_config
 from mcp_server_odoo.formatters import DatasetFormatter, RecordFormatter
-from mcp_server_odoo.odoo_connection import OdooConnection
 from mcp_server_odoo.odoo_connection import OdooConnectionError as XMLRPCConnectionError
 from mcp_server_odoo.odoo_json2_connection import OdooConnectionError as JSON2ConnectionError
+
+from .conftest import live_connection
 
 # Catch either connection error type
 ConnectionError_ = (XMLRPCConnectionError, JSON2ConnectionError)
 
 
 def _create_connection(config):
-    """Create the appropriate connection based on api_version."""
-    if config.api_version == "json2":
-        from mcp_server_odoo.odoo_json2_connection import OdooJSON2Connection
-
-        return OdooJSON2Connection(config)
-    return OdooConnection(config)
+    """Create the connection the server would pick for this Odoo."""
+    return live_connection(config)
 
 
 class TestDatasetFormatter:

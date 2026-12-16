@@ -9,6 +9,8 @@ from mcp_server_odoo.error_handling import ValidationError
 from mcp_server_odoo.odoo_connection import OdooConnectionError
 from mcp_server_odoo.tools import OdooToolHandler, register_tools
 
+from .conftest import live_connection
+
 
 class TestWriteTools:
     """Test write operation tools."""
@@ -273,14 +275,7 @@ class TestWriteToolsIntegration:
     @pytest.fixture
     def real_connection(self, real_config):
         """Create real connection using the appropriate backend."""
-        if real_config.api_version == "json2":
-            from mcp_server_odoo.odoo_json2_connection import OdooJSON2Connection
-
-            conn = OdooJSON2Connection(real_config)
-        else:
-            from mcp_server_odoo.odoo_connection import OdooConnection
-
-            conn = OdooConnection(real_config)
+        conn = live_connection(real_config)
         conn.connect()
         conn.authenticate()
         yield conn
@@ -309,8 +304,6 @@ class TestWriteToolsIntegration:
     @pytest.mark.asyncio
     async def test_create_update_delete_cycle(self, real_config, real_tool_handler):
         """Test full create, update, delete cycle with real Odoo."""
-        if real_config.api_version != "json2":
-            pytest.skip("Write integration test requires json2 mode")
         handler = real_tool_handler
 
         # Create a test partner

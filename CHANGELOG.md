@@ -25,6 +25,12 @@ covers it and everything below.
   redirect blindly: only to the same host (http to https) or to a host the
   SSRF guard allows.
 
+### Added
+- `scripts/live_suite.sh <series>`: the whole test suite against a real Odoo
+  in Docker (a fresh database with demo data and an API key), failing on any
+  failure and on any skip that is not expected for that series. Green on
+  Odoo 19.0 and 17.0. Not in CI; run it before a release.
+
 ### Changed
 - An argument a tool does not have is refused, not dropped: `id` for `ids`,
   `group_by` for `groupby`, `filters` for `domain`. The error names the

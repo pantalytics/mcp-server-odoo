@@ -350,7 +350,8 @@ class TestXMLRPCOperationsIntegration:
         return OdooConfig(
             url=os.getenv("ODOO_URL", "http://localhost:8069"),
             api_key=os.getenv("ODOO_API_KEY"),
-            database=None,  # Auto-select
+            username=os.getenv("ODOO_USER") or None,  # Odoo 14-18: the key's login
+            database=os.getenv("ODOO_DB"),  # no auto-selection on a self-hosted Odoo
         )
 
     @skip_on_rate_limit
