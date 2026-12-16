@@ -267,6 +267,10 @@ class PerformanceManager:
         # Fields rarely change, cache for 1 hour
         self.field_cache.put(key, fields, ttl_seconds=3600)
 
+    def forget_fields(self, model: str) -> None:
+        """Drop the cached field definitions of `model`."""
+        self.field_cache.invalidate(self.cache_key("fields", model=model))
+
     def get_cached_record(
         self, model: str, record_id: int, fields: Optional[List[str]] = None
     ) -> Optional[Dict[str, Any]]:

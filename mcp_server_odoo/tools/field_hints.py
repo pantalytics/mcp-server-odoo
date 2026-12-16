@@ -22,6 +22,28 @@ from ._common import run_blocking
 _MAGIC_FIELDS = {"id", "display_name", "__last_update"}
 
 
+def _fields_knowing(connection: Any, model: str, names: List[str]) -> Optional[dict]:
+    """fields_get for `model`, asked again once when it lacks one of `names`.
+
+    The answer is cached on the connection, and an app installed since (from
+    Odoo, or through this server) can add fields to a model already cached.
+    So a name the cache does not know is checked against a fresh answer before
+    anything is refused. None when the field list cannot be read.
+    """
+    try:
+        known = connection.fields_get(model)
+        if isinstance(known, dict) and any(n not in known for n in names):
+            forget = getattr(connection, "forget_fields", None)
+            if callable(forget):
+                forget(model)
+                known = connection.fields_get(model)
+    except Exception:
+        return None
+    if not isinstance(known, dict) or not known:
+        return None
+    return known
+
+
 def domain_field_names(domain: Any) -> List[str]:
     """The field each domain leaf filters on (first segment of a dotted path)."""
     names: List[str] = []
@@ -47,11 +69,8 @@ def unknown_fields_error(
     wanted = [n for n in dict.fromkeys(names) if n and n not in _MAGIC_FIELDS]
     if not wanted:
         return None
-    try:
-        known = connection.fields_get(model)
-    except Exception:
-        return None
-    if not isinstance(known, dict) or not known:
+    known = _fields_knowing(connection, model, wanted)
+    if known is None:
         return None
     unknown = [n for n in wanted if n not in known]
     if not unknown:
@@ -141,11 +160,8 @@ def ignored_values_error(
     wanted = [n for n in dict.fromkeys(names) if isinstance(n, str) and n]
     if not wanted:
         return None
-    try:
-        known = connection.fields_get(model)
-    except Exception:
-        return None
-    if not isinstance(known, dict) or not known:
+    known = _fields_knowing(connection, model, wanted)
+    if known is None:
         return None
     problems = []
     for name in wanted:

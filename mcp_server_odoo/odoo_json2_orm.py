@@ -139,6 +139,10 @@ class Json2OrmMixin:
             self._fields_cache[model] = self._call(model, "fields_get")
         return select_field_attributes(self._fields_cache[model], attributes)
 
+    def forget_fields(self, model: str) -> None:
+        """Drop the cached fields_get answer for `model`; the next call asks Odoo."""
+        self._fields_cache.pop(model, None)
+
     def create(
         self, model: str, values: Dict[str, Any], context: Optional[Dict[str, Any]] = None
     ) -> int:
