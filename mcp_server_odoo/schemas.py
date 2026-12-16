@@ -64,6 +64,9 @@ class ExportResult(BaseModel):
     limit: int = Field(description="Maximum records per page")
     offset: int = Field(description="Number of records skipped")
     has_more: bool = Field(description="True when more records follow; raise offset to read them")
+    message: Optional[str] = Field(
+        default=None, description="Set when the page was cut short, with the offset to go on from"
+    )
 
 
 # --- Get Record ---
