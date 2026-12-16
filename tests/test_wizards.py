@@ -201,6 +201,49 @@ class TestWizardFollowup:
         assert vals_arg == {"journal_id": 7}
 
     @pytest.mark.asyncio
+    async def test_register_payment_says_what_is_left_to_pay(self, handler, mock_connection):
+        """The same payment registered twice paid twice; the answer now shows
+        the open amount, so a second payment reads as an amount gone down twice."""
+        mock_connection.call_method.side_effect = [PAYMENT_ACTION, True]
+        mock_connection.create.return_value = 77
+        mock_connection.read.return_value = [
+            {"id": 57, "name": "INV/2026/00057", "amount_residual": 15.0}
+        ]
+
+        result = await handler._handle_execute_method_tool(
+            "account.move", "action_register_payment", ids=[57], decision={"amount": 50.0}
+        )
+
+        assert "Left to pay: INV/2026/00057: 15.0." in result["message"]
+        mock_connection.read.assert_called_once_with(
+            "account.move", [57], ["name", "amount_residual"]
+        )
+
+    @pytest.mark.asyncio
+    async def test_register_payment_bad_amount_is_one_plain_line(self, handler, mock_connection):
+        mock_connection.call_method.side_effect = [PAYMENT_ACTION]
+
+        with pytest.raises(ValidationError) as exc:
+            await handler._handle_execute_method_tool(
+                "account.move", "action_register_payment", ids=[57], decision={"amount": "lots"}
+            )
+
+        message = str(exc.value)
+        assert "amount: Input should be a valid number" in message
+        assert "pydantic.dev" not in message and "\n" not in message
+        mock_connection.create.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_followup_hint_does_not_name_another_tool(self, handler, mock_connection):
+        mock_connection.call_method.side_effect = [PAYMENT_ACTION]
+
+        result = await handler._handle_execute_method_tool(
+            "account.move", "action_register_payment", ids=[57]
+        )
+
+        assert "method_execute" not in result["followup"]["hint"]
+
+    @pytest.mark.asyncio
     async def test_register_payment_preserves_action_active_ids(self, handler, mock_connection):
         """Bug guard: do not clobber active_model/active_ids the action set."""
         action = {

@@ -172,8 +172,28 @@ def _apply_register_payment(
     return {
         "completion_method": "action_create_payments",
         "result": result,
-        "message": "Payment registered.",
+        "message": "Payment registered." + _left_to_pay(connection, origin_model, origin_ids),
     }
+
+
+def _left_to_pay(connection: OdooConnectionProtocol, model: str, ids: List[int]) -> str:
+    """What is still open on the paid invoices, so a payment registered twice
+    (a retry, a repeated call) shows as an amount that went down twice.
+    Empty when it cannot be read: the payment itself is already done."""
+    if model != "account.move" or not ids:
+        return ""
+    try:
+        moves = connection.read(model, ids, ["name", "amount_residual"])
+    except Exception:
+        return ""
+    if not isinstance(moves, list):
+        return ""
+    parts = [
+        f"{move.get('name') or move.get('id')}: {move.get('amount_residual')}"
+        for move in moves
+        if isinstance(move, dict)
+    ]
+    return f" Left to pay: {', '.join(parts)}." if parts else ""
 
 
 def _apply_sale_cancel(
@@ -282,7 +302,7 @@ def followup_descriptor(handler: WizardHandler) -> Dict[str, Any]:
         "wizard": handler.res_model,
         "decision_fields": schema.get("properties", {}),
         "hint": (
-            "Re-call method_execute with decision={...} to complete this wizard, "
+            "Call this tool again with decision={...} to complete this wizard, "
             "or use a client that supports MCP elicitation."
         ),
     }
