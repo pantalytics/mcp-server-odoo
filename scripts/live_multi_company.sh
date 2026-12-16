@@ -19,8 +19,8 @@ done
 NET=mcp-live-mc-$$
 PG=mcp-live-pg-$$
 cleanup() {
-  for v in "${VERSIONS[@]}"; do docker rm -f "mcp-live-odoo$v-$$" >/dev/null 2>&1 || true; done
-  docker rm -f "$PG" >/dev/null 2>&1 || true
+  for v in "${VERSIONS[@]}"; do docker rm -fv "mcp-live-odoo$v-$$" >/dev/null 2>&1 || true; done
+  docker rm -fv "$PG" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
