@@ -211,6 +211,20 @@ class TestAccessControlJSON2:
         )
         return conn
 
+    def test_refused_key_is_not_cached_as_no_access(self, json2_config):
+        """A 401 from the probe surfaces as a key problem and is never cached."""
+        from mcp_server_odoo.exceptions import OdooExecutionError
+
+        conn = MagicMock()
+        conn.check_access_rights.side_effect = OdooExecutionError(
+            "Authentication failed: Invalid apikey", status_code=401
+        )
+        ctrl = AccessController(json2_config, connection=conn)
+
+        with pytest.raises(OdooExecutionError, match="Authentication failed"):
+            ctrl.validate_model_access("res.partner", "read")
+        assert ctrl._cache == {}
+
     def test_init_with_connection(self, json2_config):
         conn = MagicMock()
         ctrl = AccessController(json2_config, connection=conn)

@@ -290,6 +290,11 @@ class Json2OrmMixin:
             # needs its message, not "Operation not allowed".
             if e.error_type == BLOCKED:
                 raise
+            # A 401 is the key, not the rights: expired or revoked. Read as
+            # False it was cached for five minutes as "not allowed" and sent
+            # the person to their admin for rights they still have.
+            if e.status_code == 401:
+                raise
             return False
 
     def call_method(

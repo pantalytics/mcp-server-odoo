@@ -186,7 +186,11 @@ class OdooJSON2Connection(Json2OrmMixin):
         if status == 401:
             # Kept as-is: the admin layer's connect checks match on these words
             raise OdooExecutionError(
-                f"Authentication failed: {error_msg}", error_type=error_type, status_code=status
+                f"Authentication failed: {error_msg}. Odoo refused the API key; it may "
+                "have expired or been revoked. Make a new one in Odoo under "
+                "Preferences > Account Security.",
+                error_type=error_type,
+                status_code=status,
             )
         if error_type is not None or status in (403, 404, 422):
             label = error_type or {403: "AccessError", 404: "NotFound", 422: "UserError"}.get(
