@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 from typing import Any, Dict, Optional
+from urllib.parse import urlparse
 
 from mcp.server import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
@@ -139,6 +140,24 @@ def create_fastmcp_app(
     return app
 
 
+def _refuse_page_path(url: str) -> None:
+    """Refuse an ODOO_URL copied from the browser with a page path on it.
+
+    Odoo 17+ shows https://example.com/odoo/... in the address bar; the API
+    lives at the root, so that URL reaches nothing and the error said so in
+    protocol words. Say it in the person's words instead.
+    """
+    parsed = urlparse(url)
+    path = parsed.path.rstrip("/")
+    for page in ("/odoo", "/web"):
+        if path == page or path.startswith(page + "/"):
+            root = f"{parsed.scheme}://{parsed.netloc}"
+            raise ConfigurationError(
+                f"ODOO_URL ends in a page address ({page}). Use the address of your "
+                f"Odoo without it: {root}"
+            )
+
+
 class OdooMCPServer:
     """Main MCP server class for Odoo integration.
 
@@ -182,18 +201,17 @@ class OdooMCPServer:
             try:
                 logger.info("Establishing connection to Odoo...")
                 with perf_logger.track_operation("connection_setup"):
+                    _refuse_page_path(self.config.url)
                     # Auto-detect API version from Odoo server version
                     api_version, server_version = detect_api_version(self.config.url)
                     if api_version == "unknown":
-                        # Both XML-RPC and /web/version probes failed. In OSS
-                        # standalone usage we have no UI to ask the user, so
-                        # fall back to xmlrpc and let authenticate() raise with
-                        # the real reason.
-                        logger.warning(
-                            "Could not auto-detect Odoo version; falling back to xmlrpc. "
-                            "If you are on Odoo 19+, set ODOO_API_VERSION=json2 explicitly."
+                        # Both XML-RPC and /web/version probes failed. Guessing
+                        # xmlrpc here ended in an unrelated error on Odoo 19+
+                        # (a 400 on /xmlrpc, an auth failure) and hid the cause.
+                        raise OdooConnectionError(
+                            f"Could not reach Odoo at {self.config.url}. Check ODOO_URL: "
+                            "it is the address of your Odoo, without /odoo or /web at the end."
                         )
-                        api_version = "xmlrpc"
                     self.config.api_version = api_version
                     logger.info(
                         f"Auto-detected api_version={api_version}"

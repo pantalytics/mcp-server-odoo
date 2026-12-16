@@ -317,3 +317,45 @@ class TestServerFoundation:
 
             # Verify asyncio.run was called
             mock_run.assert_called_once()
+
+
+class TestConnectionTarget:
+    """No guessing when Odoo cannot be found, and a browser URL is named."""
+
+    @pytest.fixture
+    def config(self):
+        return OdooConfig(url="http://localhost:8069", api_key="k", database="d")
+
+    def test_unreachable_odoo_stops_instead_of_guessing_xmlrpc(self, config):
+        server = OdooMCPServer(config)
+        with (
+            patch("mcp_server_odoo.server.detect_api_version", return_value=("unknown", None)),
+            patch("mcp_server_odoo.server.OdooConnection") as xmlrpc_class,
+        ):
+            with pytest.raises(OdooConnectionError, match="Could not reach Odoo at"):
+                server._ensure_connection()
+        xmlrpc_class.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://acme.example.com/odoo",
+            "https://acme.example.com/odoo/action-123",
+            "https://acme.example.com/web",
+        ],
+    )
+    def test_browser_url_is_refused_with_the_address_to_use(self, url):
+        from mcp_server_odoo.error_handling import ConfigurationError
+
+        server = OdooMCPServer(OdooConfig(url=url, api_key="k", database="d"))
+        with patch("mcp_server_odoo.server.detect_api_version") as detect:
+            with pytest.raises(ConfigurationError, match="https://acme.example.com$"):
+                server._ensure_connection()
+        detect.assert_not_called()
+
+    def test_plain_address_passes(self):
+        from mcp_server_odoo.server import _refuse_page_path
+
+        _refuse_page_path("https://acme.example.com")
+        _refuse_page_path("https://acme.example.com/")
+        _refuse_page_path("https://acme.example.com/odoo-erp")
