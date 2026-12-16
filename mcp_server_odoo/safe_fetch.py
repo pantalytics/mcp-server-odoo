@@ -202,7 +202,7 @@ async def fetch_bytes(
         )
     except asyncio.TimeoutError:
         raise ValidationError(
-            f"Source took longer than {int(deadline)} seconds to download"
+            f"The file took longer than {int(deadline)} seconds to download"
         ) from None
 
 

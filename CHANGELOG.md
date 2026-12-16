@@ -9,6 +9,44 @@ This is the public, source-available MCP server. Hosted-service features (billin
 management UI, admin dashboard, deploy infrastructure) live in the proprietary
 `odoo-mcp-pro-admin` package and are not tracked here.
 
+## [Unreleased]
+
+Admin pins commit 3abba07 (#233) today, which is after 4.4.1; the next tag
+covers it and everything below.
+
+### Security
+- `binary_field_set` connects to the address it checked. A name is resolved
+  once, in a worker thread, and the request goes to that IP with the name in
+  the Host header and as the TLS server name, so a resolver that answers
+  differently on a second lookup (DNS rebinding) never gets one. A fetch has a
+  total deadline (120 s), so a source that drips its answer cannot hold an
+  upload slot.
+- The `/web/version` probe in `detect_api_version` no longer follows a
+  redirect blindly: only to the same host (http to https) or to a host the
+  SSRF guard allows.
+
+### Changed
+- An argument a tool does not have is refused, not dropped: `id` for `ids`,
+  `group_by` for `groupby`, `filters` for `domain`. The error names the
+  argument it probably meant, and nothing is called. **Breaking** for a client
+  that sends extra keys to a tool with arguments.
+- `record_update`, `records_update`, `record_import` and `binary_field_set`
+  are marked destructive (they overwrite stored values), so clients ask first.
+- When neither version probe reaches Odoo the server stops with one sentence
+  naming `ODOO_URL`, instead of guessing XML-RPC and advising a setting that
+  does not exist. An `ODOO_URL` copied from the browser (ending in `/odoo` or
+  `/web`) is refused with the address to use.
+- The per-connection lock is keyed on `transport_owner` when a connection
+  wrapper sets it (extension contract), so per-call proxies share one lock.
+
+### Fixed
+- An expired or revoked API key on Odoo 19+ says so ("Make a new one in Odoo
+  under Preferences > Account Security") instead of reading as missing rights
+  for five minutes.
+- `model_list` says what to do when Odoo refuses `ir.model` (#233).
+- `binary_field_set` checks the record and field before downloading, and holds
+  the shared upload slot only while the bytes are in memory.
+
 ## [4.4.1] - 2026-12-02
 
 ### Fixed
