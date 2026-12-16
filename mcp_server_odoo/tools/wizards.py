@@ -27,6 +27,7 @@ from typing import Any, Callable, Dict, List, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..connection_protocol import OdooConnectionProtocol
+from ..error_handling import ValidationError
 
 # --- Per-wizard decision schemas (primitive fields only, per the MCP
 #     elicitation spec: no nested objects or arrays of objects). ---
@@ -65,6 +66,12 @@ class RegisterPaymentDecision(_Decision):
     )
     communication: Optional[str] = Field(
         default=None, description="Memo on the payment. Omit for Odoo's default."
+    )
+    overpay: Optional[bool] = Field(
+        default=None,
+        description=(
+            "Set true only to register more than is still open; the difference stays as credit."
+        ),
     )
 
 
@@ -161,6 +168,9 @@ def _apply_register_payment(
 ) -> Dict[str, Any]:
     ctx = _build_context(action, origin_model, origin_ids)
     vals = {k: v for k, v in data.items() if v is not None}
+    overpay = vals.pop("overpay", False)
+    amount = vals.get("amount")
+    extra = _check_overpayment(connection, origin_model, origin_ids, amount, overpay)
     wiz_id = connection.create("account.payment.register", vals, context=ctx)
     # Pass ctx to the completion call too: action_create_payments reads the
     # wizard's own fields so it works without it, but a wizard completion can
@@ -169,11 +179,53 @@ def _apply_register_payment(
     result = connection.call_method(
         "account.payment.register", "action_create_payments", ids=[wiz_id], context=ctx
     )
+    paid = "Payment registered." if amount is None else f"Payment of {amount:,.2f} registered."
+    if extra > 0:
+        paid += f" That is {extra:,.2f} more than was open; it stays as credit."
     return {
         "completion_method": "action_create_payments",
         "result": result,
-        "message": "Payment registered." + _left_to_pay(connection, origin_model, origin_ids),
+        "message": paid + _left_to_pay(connection, origin_model, origin_ids),
     }
+
+
+def _check_overpayment(
+    connection: OdooConnectionProtocol,
+    model: str,
+    ids: List[int],
+    amount: Optional[float],
+    overpay: bool,
+) -> float:
+    """Refuse an amount above what is open on the invoices, unless asked for.
+
+    Odoo books any amount and keeps the rest as credit, so a misread amount
+    (a decimal separator, a digit too many) moved money and the answer read
+    as a clean full payment. Returns the amount paid above the open total
+    (0 when not above it, or when the open amount cannot be read).
+    """
+    if amount is None or model != "account.move" or not ids:
+        return 0.0
+    try:
+        moves = connection.read(model, ids, ["name", "amount_residual", "currency_id"])
+    except Exception:
+        return 0.0
+    if not isinstance(moves, list) or not moves or not all(isinstance(m, dict) for m in moves):
+        return 0.0
+    currencies = {str(m.get("currency_id")) for m in moves}
+    if len(currencies) > 1:
+        return 0.0  # open amounts in different currencies do not add up
+    open_total = sum(abs(float(m.get("amount_residual") or 0.0)) for m in moves)
+    extra = round(amount - open_total, 2)
+    if extra <= 0:
+        return 0.0
+    if not overpay:
+        names = ", ".join(str(m.get("name") or m.get("id")) for m in moves)
+        verb = "has" if len(moves) == 1 else "have"
+        raise ValidationError(
+            f"{names} {verb} {open_total:,.2f} open; the amount is {amount:,.2f}. "
+            "Nothing was paid. To keep the difference as credit, add overpay: true."
+        )
+    return extra
 
 
 def _left_to_pay(connection: OdooConnectionProtocol, model: str, ids: List[int]) -> str:

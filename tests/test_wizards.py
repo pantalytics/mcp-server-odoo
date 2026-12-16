@@ -206,18 +206,25 @@ class TestWizardFollowup:
         the open amount, so a second payment reads as an amount gone down twice."""
         mock_connection.call_method.side_effect = [PAYMENT_ACTION, True]
         mock_connection.create.return_value = 77
-        mock_connection.read.return_value = [
-            {"id": 57, "name": "INV/2026/00057", "amount_residual": 15.0}
+        mock_connection.read.side_effect = [
+            [
+                {
+                    "id": 57,
+                    "name": "INV/2026/00057",
+                    "amount_residual": 65.0,
+                    "currency_id": [1, "EUR"],
+                }
+            ],
+            [{"id": 57, "name": "INV/2026/00057", "amount_residual": 15.0}],
         ]
 
         result = await handler._handle_execute_method_tool(
             "account.move", "action_register_payment", ids=[57], decision={"amount": 50.0}
         )
 
+        assert "Payment of 50.00 registered." in result["message"]
         assert "Left to pay: INV/2026/00057: 15.0." in result["message"]
-        mock_connection.read.assert_called_once_with(
-            "account.move", [57], ["name", "amount_residual"]
-        )
+        mock_connection.read.assert_called_with("account.move", [57], ["name", "amount_residual"])
 
     @pytest.mark.asyncio
     async def test_register_payment_bad_amount_is_one_plain_line(self, handler, mock_connection):
@@ -292,7 +299,7 @@ class TestWizardFollowup:
         )
 
         fields = result["followup"]["decision_fields"]
-        assert set(fields) == {"journal_id", "amount", "payment_date", "communication"}
+        assert set(fields) == {"journal_id", "amount", "payment_date", "communication", "overpay"}
         assert result["followup"]["wizard"] == "account.payment.register"
 
     @pytest.mark.asyncio
