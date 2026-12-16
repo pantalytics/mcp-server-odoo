@@ -128,7 +128,7 @@ class TestPostMessageUnit:
             [{"id": 7}],
             [{"subtype_id": [2, "Note"], "attachment_ids": [9, 10]}],
         ]
-        mock_connection.fields_get.return_value = {}
+        mock_connection.fields_get.return_value = {"outgoing_email_to": {"type": "char"}}
         mock_connection.call_method.return_value = 99
         mock_connection.search_read.return_value = []
 
@@ -366,8 +366,17 @@ async def test_integration_cc_works_on_19_and_is_refused_before():
         result = await call
         assert result["success"] is True
     else:
-        with pytest.raises(ValidationError):
+        # 14-16 drop an unknown keyword and post anyway; 17-18 raise. Both
+        # must be refused before posting, in one sentence.
+        before = handler.connection.search_count(
+            "mail.message", [("model", "=", "res.partner"), ("res_id", "=", partner_id)]
+        )
+        with pytest.raises(ValidationError, match="cannot send a message to a cc address"):
             await call
+        after = handler.connection.search_count(
+            "mail.message", [("model", "=", "res.partner"), ("res_id", "=", partner_id)]
+        )
+        assert after == before
 
 
 class TestRepairEscapedBody:

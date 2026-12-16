@@ -22,6 +22,7 @@ from ._common import (
     run_blocking,
     validate_access,
 )
+from .message_cc import refuse_cc_without_support
 
 # Odoo runs message_post, commits, and only then serialises the return value.
 # Some builds hand back a mail.message recordset the transport cannot encode
@@ -311,9 +312,8 @@ class MessagingToolsMixin:
                     kwargs["partner_ids"] = list(partner_ids)
                 if attachment_ids:
                     kwargs["attachment_ids"] = list(attachment_ids)
-                if cc:
-                    # Odoo v19+ only — older Odoos raise:
-                    # ValueError: Those values are not supported when posting or notifying: outgoing_email_to
+                if cc:  # Odoo 19+; refused first where it would be dropped or rejected
+                    await refuse_cc_without_support(connection)
                     kwargs["outgoing_email_to"] = cc
 
                 degraded: List[str] = []
