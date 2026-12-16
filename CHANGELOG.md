@@ -54,6 +54,10 @@ covers it and everything below.
 - The payment form in the chat has a "Keep the extra as credit" box. A refused
   amount keeps the form open and says what to tick, instead of a card naming
   a field the form did not have.
+- On Odoo 14-18 a wrong `ODOO_DB` says "Odoo has no database named 'x' at
+  this address. Check ODOO_DB" instead of the general authentication text,
+  and an empty one says "Set ODOO_DB" instead of pointing at a setup page the
+  standalone server does not have.
 
 ## [4.4.1] - 2026-12-02
 

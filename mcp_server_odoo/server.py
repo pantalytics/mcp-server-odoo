@@ -162,6 +162,8 @@ _SETTING_ADVICE = (
     ("Odoo has no database named", "Check ODOO_DB (leave it empty on Odoo.sh)."),
     ("Odoo could not tell which database to use", "Set ODOO_DB to your database name."),
     ("Odoo 19 and later need an API key", "Set ODOO_API_KEY."),
+    ("Database name is required", "Set ODOO_DB to your database name."),
+    ("No API key or password is configured", "Set ODOO_API_KEY."),
 )
 
 
