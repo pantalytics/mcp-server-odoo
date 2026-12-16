@@ -272,17 +272,28 @@ def _left_to_pay(connection: OdooConnectionProtocol, model: str, ids: List[int])
     if model != "account.move" or not ids:
         return ""
     try:
-        moves = connection.read(model, ids, ["name", "amount_residual"])
+        moves = connection.read(model, ids, ["name", "amount_residual", "currency_id"])
     except Exception:
         return ""
     if not isinstance(moves, list):
         return ""
+    # In the invoice's own currency, which is not the payment's when the
+    # journal is in another one (USD invoice, EUR bank: "900.00 EUR paid,
+    # 500.0 left" read as EUR left).
     parts = [
-        f"{move.get('name') or move.get('id')}: {move.get('amount_residual')}"
+        f"{move.get('name') or move.get('id')}: {_residual(move)}"
         for move in moves
         if isinstance(move, dict)
     ]
     return f" Left to pay: {', '.join(parts)}." if parts else ""
+
+
+def _residual(move: Dict[str, Any]) -> str:
+    residual = move.get("amount_residual")
+    cur = move.get("currency_id")
+    if isinstance(residual, (int, float)) and isinstance(cur, (list, tuple)) and len(cur) > 1:
+        return _money(float(residual), str(cur[1]))
+    return str(residual)
 
 
 def _apply_sale_cancel(
