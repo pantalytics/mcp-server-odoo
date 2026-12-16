@@ -98,8 +98,9 @@ T = TypeVar("T")
 #
 # A wrapper that is new on every call (the admin's per-call tracking proxy)
 # would get a lock of its own each time and serialize nothing. Such a wrapper
-# names the object that owns the transport as `transport_owner`; the lock is
-# keyed on that. A plain connection has no such attribute and keys on itself.
+# answers `transport_owner` with the object that owns the transport; the lock
+# is keyed on that. Both connection classes answer `transport_owner` with
+# themselves, so a wrapper that forwards unknown attributes gets it for free.
 #
 # A WeakKeyDictionary lets the lock disappear when the connection is evicted/
 # garbage-collected, so nothing leaks as tenants come and go.

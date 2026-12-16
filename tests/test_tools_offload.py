@@ -221,3 +221,27 @@ async def test_per_call_wrappers_over_one_connection_share_its_lock():
     await asyncio.gather(run_blocking(first, slow, 1), run_blocking(second, slow, 2))
     (a0, a1), (b0, b1) = sorted(spans)
     assert b0 >= a1, "calls through two proxies of one connection overlapped"
+
+
+@pytest.mark.asyncio
+async def test_a_slotted_forwarding_proxy_shares_the_connection_lock():
+    """Admin's TrackingConnection has __slots__ and forwards unknown names to the
+    wrapped connection; it cannot set transport_owner itself. The connection
+    classes answer it, so the forward is enough."""
+    from mcp_server_odoo.odoo_json2_connection import OdooJSON2Connection
+    from mcp_server_odoo.tools._common import _lock_for
+
+    class TrackingProxy:
+        __slots__ = ("_inner", "__weakref__")
+
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    for cls in (OdooConnection, OdooJSON2Connection):
+        inner = object.__new__(cls)
+        assert inner.transport_owner is inner
+        first, second = TrackingProxy(inner), TrackingProxy(inner)
+        assert _lock_for(first) is _lock_for(second) is _lock_for(inner)

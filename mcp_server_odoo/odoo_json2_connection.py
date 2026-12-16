@@ -411,6 +411,16 @@ class OdooJSON2Connection(Json2OrmMixin):
     # --- Properties ---
 
     @property
+    def transport_owner(self) -> "OdooJSON2Connection":
+        """The object that owns this transport: the connection itself.
+
+        A wrapper that forwards attributes (admin's per-call tracking proxy)
+        answers with the wrapped connection, so `tools._common.run_blocking`
+        keys one lock per real transport however many wrappers there are.
+        """
+        return self
+
+    @property
     def is_connected(self) -> bool:
         return self._connected
 

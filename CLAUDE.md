@@ -70,9 +70,10 @@ coordination with the admin repo):
 - `tools.OdooToolHandler._get_user_context` / `._track_usage` — hook methods the
   admin package overrides for per-user connection resolution and usage tracking
 - `tools._current_sub` — contextvar carrying the authenticated subject
-- `transport_owner` — a connection wrapper that is new per call (admin's
-  tracking proxy) exposes the wrapped connection as `transport_owner`, so
-  `tools._common.run_blocking` serializes on one lock per real transport
+- `transport_owner` — both connection classes answer it with themselves; a
+  wrapper that is new per call (admin's tracking proxy) forwards it to the
+  wrapped connection, so `tools._common.run_blocking` serializes on one lock
+  per real transport. Do not set it on a wrapper with `__slots__`
 - `resources.OdooResourceHandler._get_user_context` — same hook for resources
 
 ## JSON/2 API key points
