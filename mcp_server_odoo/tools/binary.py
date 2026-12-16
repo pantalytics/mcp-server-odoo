@@ -131,7 +131,7 @@ class BinaryToolsMixin:
                 # (Drive/Dropbox/S3/etc.) and pass the URL.
                 if source.startswith("data:"):
                     raise ValidationError(
-                        "data: URIs are not accepted — bytes must not pass through the "
+                        "data: URIs are not accepted. Bytes must not pass through the "
                         "LLM. Upload the file to a reachable URL (Google Drive share, "
                         "Dropbox direct link, S3 pre-signed URL, etc.) and pass the URL."
                     )
