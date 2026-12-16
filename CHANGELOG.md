@@ -51,6 +51,9 @@ covers it and everything below.
 - `model_list` says what to do when Odoo refuses `ir.model` (#233).
 - `binary_field_set` checks the record and field before downloading, and holds
   the shared upload slot only while the bytes are in memory.
+- The payment form in the chat has a "Keep the extra as credit" box. A refused
+  amount keeps the form open and says what to tick, instead of a card naming
+  a field the form did not have.
 
 ## [4.4.1] - 2026-12-02
 
