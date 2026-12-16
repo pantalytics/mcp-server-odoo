@@ -52,9 +52,9 @@ so in CI those 111 never run.
 | Import twice with external ids: no duplicates | edge | test (test_import_records_context, test_load_records_rollback) | ✓ API: twice, one record (17 + 19) |
 | A value Odoo would silently drop (computed read-only, unknown field) is refused, nothing written | error | test (test_ignored_values) | ✓ API (unknown and computed field refused, nothing written) |
 | A business rule refusal ("no lines on the order") reaches the assistant in Odoo's own words | error | test (test_tool_error_mapping, ADR 0003) | ✓ API (confirm twice, delete a confirmed order, delete a used contact); note: Odoo 17 and 19 both confirm an order with no lines |
-| Attach a file from a URL; private and metadata addresses refused | happy, rights | test (test_safe_fetch, test_detection_probes_ssrf) | ✓ API (169.254.169.254 and 127.0.0.1 refused) |
+| Attach a file from a URL; private and metadata addresses refused, also when the name rebinds | happy, rights | test (test_safe_fetch, test_binary_field_set, test_detection_probes_ssrf) | ✓ API (169.254.169.254 and 127.0.0.1 refused); ✓ test: connection pinned to the checked address |
 | Post a note or send a message on a record, with cc | happy, edge | test (test_post_message*) | ✓ |
-| Delete is marked as destructive so the client asks first | rights | none: no test reads the annotations | ✗ API: record_update, records_update, record_import, binary_field_set say not destructive; message_post says destructive |
+| Delete and overwrite are marked destructive so the client asks first | rights | test (test_tool_annotations pins every tool's hints) | ✓ test; message_post stays destructive (it sends mail) |
 
 ## Act
 

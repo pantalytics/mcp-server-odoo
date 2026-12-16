@@ -38,7 +38,7 @@ class BinaryToolsMixin:
             title="Set Binary Field (Upload Image/File to a Record Field)",
             annotations=ToolAnnotations(
                 read_only_hint=False,
-                destructive_hint=False,
+                destructive_hint=True,  # overwrites stored values
                 idempotent_hint=True,
                 open_world_hint=True,
             ),

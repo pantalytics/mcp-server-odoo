@@ -69,7 +69,7 @@ class CrudToolsMixin:
             title="Update Record",
             annotations=ToolAnnotations(
                 read_only_hint=False,
-                destructive_hint=False,
+                destructive_hint=True,  # overwrites stored values
                 idempotent_hint=True,
                 open_world_hint=True,
             ),

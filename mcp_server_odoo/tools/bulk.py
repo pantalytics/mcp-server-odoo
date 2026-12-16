@@ -76,7 +76,7 @@ class BulkToolsMixin:
             title="Update Records (Bulk)",
             annotations=ToolAnnotations(
                 read_only_hint=False,
-                destructive_hint=False,
+                destructive_hint=True,  # overwrites stored values
                 idempotent_hint=True,
                 open_world_hint=True,
             ),
@@ -143,7 +143,7 @@ class BulkToolsMixin:
             title="Import Records (Upsert with External IDs)",
             annotations=ToolAnnotations(
                 read_only_hint=False,
-                destructive_hint=False,
+                destructive_hint=True,  # overwrites stored values
                 idempotent_hint=True,
                 open_world_hint=True,
             ),
