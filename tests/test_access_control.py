@@ -225,6 +225,22 @@ class TestAccessControlJSON2:
             ctrl.validate_model_access("res.partner", "read")
         assert ctrl._cache == {}
 
+    def test_server_error_is_not_cached_as_no_access(self, json2_config):
+        """A 500 while Odoo upgrades a module is raised, never cached as 'not allowed'."""
+        from mcp_server_odoo.exceptions import OdooExecutionError
+
+        conn = MagicMock()
+        conn.check_access_rights.side_effect = OdooExecutionError(
+            "ProgrammingError: column x does not exist",
+            error_type="ProgrammingError",
+            status_code=500,
+        )
+        ctrl = AccessController(json2_config, connection=conn)
+
+        with pytest.raises(OdooExecutionError, match="column x does not exist"):
+            ctrl.validate_model_access("res.partner", "read")
+        assert ctrl._cache == {}
+
     def test_init_with_connection(self, json2_config):
         conn = MagicMock()
         ctrl = AccessController(json2_config, connection=conn)
@@ -419,6 +435,12 @@ class TestAccessCheckTimeouts:
             Json2OrmMixin.check_access_rights(conn, "res.partner", "read")
 
         conn._call.side_effect = OdooExecutionError("Invalid request: nope")
+        with pytest.raises(OdooExecutionError):
+            Json2OrmMixin.check_access_rights(conn, "res.partner", "read")
+
+        conn._call.side_effect = OdooExecutionError(
+            "AccessError: no", error_type="AccessError", status_code=403
+        )
         assert Json2OrmMixin.check_access_rights(conn, "res.partner", "read") is False
 
     def test_json2_check_access_rights_propagates_timeout(self):

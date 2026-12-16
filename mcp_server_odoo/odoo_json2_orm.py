@@ -265,7 +265,10 @@ class Json2OrmMixin:
             operation: One of 'read', 'write', 'create', 'unlink'
 
         Returns:
-            True if access is granted, False if denied or on error
+            True if access is granted, False if Odoo denied it
+
+        Raises:
+            OdooConnectionError: any failure that is not Odoo's answer about rights
         """
         try:
             result = self._call(model, "has_access", operation=operation)
@@ -295,7 +298,13 @@ class Json2OrmMixin:
             # the person to their admin for rights they still have.
             if e.status_code == 401:
                 raise
-            return False
+            # Only Odoo's own refusal is an answer about rights. Anything else
+            # with an envelope (a 500 while a module upgrade runs, a 422) was
+            # cached for five minutes as "not allowed"; let Odoo's own message
+            # reach the caller instead, and cache nothing.
+            if e.error_type == "AccessError" or e.status_code == 403:
+                return False
+            raise
 
     def call_method(
         self,
