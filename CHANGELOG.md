@@ -29,9 +29,14 @@ covers it and everything below.
 - `scripts/live_suite.sh <series>`: the whole test suite against a real Odoo
   in Docker (a fresh database with demo data and an API key), failing on any
   failure and on any skip that is not expected for that series. Green on
-  Odoo 14.0, 15.0, 16.0, 17.0 and 19.0. Not in CI; run it before a release.
+  Odoo 14.0, 15.0, 16.0, 17.0, 18.0, 19.0 and 20.0. On Odoo 20 it makes a key
+  of scope `rpc`, the only kind Odoo 20 accepts for RPC. Not in CI; run it
+  before a release.
 
 ### Changed
+- `message_post`'s `subtype` is Odoo's own name for it, and Odoo 20 renamed
+  both: 'Messages' and 'Notes' there, 'Discussions' and 'Note' on 14-19. The
+  result schema says so.
 - An argument a tool does not have is refused, not dropped: `id` for `ids`,
   `group_by` for `groupby`, `filters` for `domain`. The error names the
   argument it probably meant, and nothing is called. **Breaking** for a client
