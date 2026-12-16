@@ -8,7 +8,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Union
+import json
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from mcp.types import ToolAnnotations
 
@@ -30,6 +31,25 @@ from ._common import (
     validate_access,
 )
 from .field_hints import domain_field_names, unknown_fields_hint
+
+# What one record_search answer may hold, in characters of JSON. The record
+# count alone was no cap: 500 records of ir.model.fields with every field came
+# to 736 KB, more than a client keeps in context, so the answer was dropped
+# with no way to continue. About 20k tokens.
+SEARCH_ANSWER_BUDGET = 80_000
+
+
+def cut_to_budget(
+    records: List[Dict[str, Any]], budget: int = SEARCH_ANSWER_BUDGET
+) -> Tuple[List[Dict[str, Any]], bool]:
+    """The records that fit in `budget`, and whether any were cut. Never empty
+    when records were found: one record over the budget is still returned."""
+    used = 0
+    for index, record in enumerate(records):
+        used += len(json.dumps(record, default=str))
+        if used > budget and index > 0:
+            return records[:index], True
+    return records, False
 
 
 class QueryToolsMixin:
@@ -73,7 +93,9 @@ class QueryToolsMixin:
                     only; ignored when self-hosting a single connection.
 
             Returns:
-                Search results with records, total count, and pagination info
+                Search results with records, total count, and pagination info.
+                A large answer is cut short: `has_more` and `next_offset` say
+                where to continue.
             """
             result = await self._handle_search_tool(
                 model, domain, fields, limit, offset, order, connection
@@ -222,13 +244,25 @@ class QueryToolsMixin:
                         records,
                     )
 
-                return {
+                records, cut = cut_to_budget(records)
+                next_offset = offset + len(records)
+                result: Dict[str, Any] = {
                     "records": records,
                     "total": total_count,
                     "limit": limit,
                     "offset": offset,
                     "model": model,
+                    "has_more": next_offset < total_count,
                 }
+                if result["has_more"]:
+                    result["next_offset"] = next_offset
+                if cut:
+                    result["message"] = (
+                        f"Cut at {len(records)} of {total_count} records to keep the "
+                        "answer readable. Ask for fewer fields, or call again with "
+                        f"offset={next_offset}."
+                    )
+                return result
 
         except ValidationError:
             raise

@@ -25,6 +25,13 @@ class SearchResult(BaseModel):
     limit: int = Field(description="Maximum records returned per page")
     offset: int = Field(description="Number of records skipped")
     model: str = Field(description="Odoo model name that was searched")
+    has_more: bool = Field(default=False, description="More records match than were returned")
+    next_offset: Optional[int] = Field(
+        default=None, description="The offset that returns the next records"
+    )
+    message: Optional[str] = Field(
+        default=None, description="Why fewer records came back than the limit allows"
+    )
 
 
 # --- Aggregate Records ---
