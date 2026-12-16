@@ -159,3 +159,15 @@ class TestLinkValues:
             "res.partner", {"name": "X", "country_id": 165}
         )
         assert result["success"] is True
+
+
+@pytest.mark.asyncio
+async def test_record_update_says_a_missing_record_is_missing(handler, connection):
+    """Odoo answers read(ids=[999999], fields=['id']) with the id; the existence
+    check asks for display_name, which comes back empty for a missing record."""
+    connection.read.side_effect = lambda model, ids, fields=None: (
+        [{"id": i} for i in ids] if fields == ["id"] else []
+    )
+    with pytest.raises(Exception, match="Record not found: res.partner with ID 999999"):
+        await handler._handle_update_record_tool("res.partner", 999999, {"name": "X"})
+    connection.write.assert_not_called()

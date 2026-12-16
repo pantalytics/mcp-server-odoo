@@ -236,9 +236,10 @@ class CrudToolsMixin:
                     raise ValidationError("No values provided for record update")
                 await refuse_ignored_values(connection, model, [values])
 
-                # Check if record exists (only fetch ID to verify existence)
+                # Check the record exists. Not ["id"]: Odoo answers a read of only
+                # the id with the id, missing record or not.
                 existing = await run_blocking(
-                    connection, connection.read, model, [record_id], ["id"]
+                    connection, connection.read, model, [record_id], ["display_name"]
                 )
                 if not existing:
                     raise NotFoundError(f"Record not found: {model} with ID {record_id}")

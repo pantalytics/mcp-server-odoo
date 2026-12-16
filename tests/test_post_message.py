@@ -214,7 +214,8 @@ class TestPostMessageUnit:
 
     @pytest.mark.asyncio
     async def test_record_not_found(self, handler, mock_connection):
-        mock_connection.read.return_value = []
+        # Like Odoo: a read of only ["id"] answers for a missing record too.
+        mock_connection.read.side_effect = lambda m, ids, f=None: [{"id": 9}] if f == ["id"] else []
         with pytest.raises(ValidationError, match="Record not found"):
             await handler._handle_post_message_tool(
                 model="res.partner", record_id=999, body="<p>x</p>"

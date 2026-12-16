@@ -285,9 +285,10 @@ class MessagingToolsMixin:
                         record_id,
                     )
 
-                # Verify record exists
+                # Verify the record exists (display_name: a read of only the id
+                # answers with the id even for a missing record)
                 existing = await run_blocking(
-                    connection, connection.read, model, [record_id], ["id"]
+                    connection, connection.read, model, [record_id], ["display_name"]
                 )
                 if not existing:
                     raise NotFoundError(f"Record not found: {model} with ID {record_id}")

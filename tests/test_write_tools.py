@@ -134,7 +134,7 @@ class TestWriteTools:
         mock_connection.write.assert_called_once_with(model, [record_id], values, context=None)
         # Verify both read calls with correct parameters
         expected_calls = [
-            call(model, [record_id], ["id"]),  # Existence check
+            call(model, [record_id], ["display_name"]),  # Existence check
             call(model, [record_id], ["id", "name", "display_name"]),  # Essential fields
         ]
         mock_connection.read.assert_has_calls(expected_calls)
