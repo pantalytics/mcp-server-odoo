@@ -18,6 +18,13 @@ FIELDS = {
     "password": {"type": "char", "readonly": False, "store": False},
     # readonly in the view but stored: the ORM writes it
     "state": {"type": "selection", "readonly": True, "store": True},
+    "country_id": {"type": "many2one", "relation": "res.country", "readonly": False, "store": True},
+    "category_id": {
+        "type": "many2many",
+        "relation": "res.partner.category",
+        "readonly": False,
+        "store": True,
+    },
 }
 
 
@@ -95,3 +102,60 @@ class TestToolsRefuse:
         result = await handler._handle_create_record_tool("res.partner", {"name": "X"})
         assert result["success"] is True
         connection.create.assert_called_once()
+
+
+class TestLinkValues:
+    """A link field given a name or [id, name] is emptied by Odoo with success."""
+
+    def check(self, connection, vals):
+        return ignored_values_error(connection, "res.partner", list(vals), [vals])
+
+    def test_many2one_id_and_false_pass(self, connection):
+        assert self.check(connection, {"country_id": 165}) is None
+        assert self.check(connection, {"country_id": False}) is None
+
+    def test_many2one_name_is_refused(self, connection):
+        error = self.check(connection, {"country_id": "Netherlands"})
+        assert isinstance(error, ValidationError)
+        assert "Field 'country_id' is a link to res.country" in str(error)
+        assert "record_search on res.country" in str(error)
+        assert "Nothing was written" in str(error)
+
+    def test_many2one_pair_is_refused_with_the_id(self, connection):
+        error = self.check(connection, {"country_id": [165, "Netherlands"]})
+        assert "takes the record's id (165), not the [id, name] pair" in str(error)
+
+    def test_many2one_true_is_refused(self, connection):
+        assert self.check(connection, {"country_id": True}) is not None
+
+    def test_many2many_ids_and_commands_pass(self, connection):
+        assert self.check(connection, {"category_id": [1, 2]}) is None
+        assert self.check(connection, {"category_id": [[6, 0, [1, 2]]]}) is None
+        assert self.check(connection, {"category_id": [(4, 3)]}) is None
+
+    def test_many2many_names_are_refused(self, connection):
+        assert self.check(connection, {"category_id": ["VIP"]}) is not None
+        assert self.check(connection, {"category_id": "VIP"}) is not None
+
+    @pytest.mark.asyncio
+    async def test_record_update_refuses_a_name(self, handler, connection):
+        with pytest.raises(ValidationError, match="country_id"):
+            await handler._handle_update_record_tool(
+                "res.partner", 7, {"country_id": "Netherlands"}
+            )
+        connection.write.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_records_create_refuses_a_pair(self, handler, connection):
+        with pytest.raises(ValidationError, match=r"\(165\)"):
+            await handler._handle_create_records_tool(
+                "res.partner", [{"name": "A", "country_id": [165, "Netherlands"]}]
+            )
+        connection.create_bulk.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_record_create_with_an_id_writes(self, handler, connection):
+        result = await handler._handle_create_record_tool(
+            "res.partner", {"name": "X", "country_id": 165}
+        )
+        assert result["success"] is True
