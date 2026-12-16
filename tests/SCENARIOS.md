@@ -35,7 +35,7 @@ so in CI those 111 never run.
 |---|---|---|---|
 | "Show me unpaid invoices over 5,000 from Q4": search with a domain, sensible default fields | happy | test (test_search_smart_defaults, test_smart_fields) | ✓ |
 | Fetch one record by id; a missing id says so | happy, error | test (test_tools_crud) | ✓ API Odoo 17 + 19 |
-| Grouped totals per month or product, computed in Odoo | happy | test (test_aggregate_records) | ✓ API; ✗ a misnamed argument (group_by) is dropped and one total comes back as success |
+| Grouped totals per month or product, computed in Odoo | happy | test (test_aggregate_records) | ✓ API; ✓ test: a misnamed argument (group_by, filters, id) is refused with the name it meant (test_strict_args) |
 | Export many records as CSV, with relation paths | happy, edge | test (test_record_export) | ✓ |
 | A large answer is cut and says how to get the rest | edge | test (test_tools_offload, test_performance) | ✓ |
 | A field name that does not exist: the error names close matches | error | test (test_tool_failure_recovery) | ✓ API (emial: did you mean email?) |

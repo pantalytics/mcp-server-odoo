@@ -33,6 +33,7 @@ from .introspection import IntrospectionToolsMixin
 from .messaging import MessagingToolsMixin
 from .methods import MethodsToolsMixin
 from .query import QueryToolsMixin
+from .strict_args import forbid_unknown_arguments
 
 
 class OdooToolHandler(
@@ -72,11 +73,14 @@ class OdooToolHandler(
         Mixins register through this rather than ``self.app.tool`` so that a
         handler's own exceptions (``ValidationError``, ``AccessControlError``,
         ``OdooConnectionError``) still reach the model as text on mcp 2.x --
-        see ``error_handling.as_tool_error``.
+        see ``error_handling.as_tool_error``. An argument the tool does not
+        declare is refused, not dropped (``strict_args``).
         """
 
         def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
-            return self.app.tool(**kwargs)(as_tool_error(fn))
+            registered = self.app.tool(**kwargs)(as_tool_error(fn))
+            forbid_unknown_arguments(self.app, kwargs.get("name") or fn.__name__)
+            return registered
 
         return decorator
 
