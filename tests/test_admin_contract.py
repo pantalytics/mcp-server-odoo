@@ -39,6 +39,7 @@ ADMIN_IMPORTS = [
     ("mcp_server_odoo.skills", "SkillCallHook"),
     ("mcp_server_odoo.tools", "OdooToolHandler"),
     ("mcp_server_odoo.tools", "_current_sub"),
+    ("mcp_server_odoo.tools._common", "odoo_error_as_validation"),
     ("mcp_server_odoo.tools._common", "run_blocking"),
     ("mcp_server_odoo.version_detect", "JSON2_MIN_VERSION"),
     ("mcp_server_odoo.version_detect", "detect_api_version"),
@@ -74,6 +75,8 @@ def test_handler_hooks_exist():
     assert inspect.iscoroutinefunction(OdooToolHandler._get_user_context)
     assert callable(OdooToolHandler._track_usage)
     assert callable(OdooToolHandler.tool)
+    # server_info_get lists the workspace's connections through this hook
+    assert inspect.iscoroutinefunction(OdooToolHandler._available_connections)
     assert inspect.iscoroutinefunction(OdooResourceHandler._get_user_context)
 
 
