@@ -68,15 +68,20 @@ odoo_run odoo -d "$DB" -i contacts,sale_management,crm,account "${DEMO[@]}" \
   --stop-after-init --log-level=warn >"$WORK/install.log" 2>&1 || {
   tail -40 "$WORK/install.log"; exit 1; }
 
-cat >"$WORK/setup.py" <<'PY'
+# The key's scope: Odoo 14-19 accept a global key (scope NULL, what their
+# Preferences screen makes) for RPC; Odoo 20 dropped that and only takes a key
+# of scope 'rpc', which is what its Preferences screen makes.
+SCOPE=None
+[ "$MAJOR" -ge 20 ] && SCOPE='"rpc"'
+cat >"$WORK/setup.py" <<PY
 import datetime
 admin = env.ref("base.user_admin")
 admin.password = "admin"
 keys = env["res.users.apikeys"].with_user(admin)
 try:  # Odoo 18+ takes an expiry date
-    key = keys._generate(None, "live suite", datetime.datetime.now() + datetime.timedelta(days=1))
+    key = keys._generate($SCOPE, "live suite", datetime.datetime.now() + datetime.timedelta(days=1))
 except TypeError:  # Odoo 14-17 do not
-    key = keys._generate(None, "live suite")
+    key = keys._generate($SCOPE, "live suite")
 env.cr.commit()
 print("KEY", key)
 PY
