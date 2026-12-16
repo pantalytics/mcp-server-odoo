@@ -29,7 +29,7 @@ covers it and everything below.
 - `scripts/live_suite.sh <series>`: the whole test suite against a real Odoo
   in Docker (a fresh database with demo data and an API key), failing on any
   failure and on any skip that is not expected for that series. Green on
-  Odoo 19.0 and 17.0. Not in CI; run it before a release.
+  Odoo 14.0, 15.0, 16.0, 17.0 and 19.0. Not in CI; run it before a release.
 
 ### Changed
 - An argument a tool does not have is refused, not dropped: `id` for `ids`,
@@ -69,6 +69,12 @@ covers it and everything below.
   restarting.") instead of curl's or the socket's error text. A refused write
   adds "Nothing was written."; a dropped one still says the outcome is
   unknown.
+- `message_post` with `cc` on Odoo 14-18 is refused in one sentence before
+  anything is posted. Odoo 14-16 dropped the cc without a word and the tool
+  reported success; 17 and 18 answered with Odoo's own ValueError.
+- `payment_register` says what is left to pay in the invoice's currency
+  ("500.00 USD"), which differs from the payment's when the bank journal is
+  in another currency.
 
 ## [4.4.1] - 2026-12-02
 
