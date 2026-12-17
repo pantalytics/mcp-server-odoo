@@ -9,7 +9,7 @@ This is the public, source-available MCP server. Hosted-service features (billin
 management UI, admin dashboard, deploy infrastructure) live in the proprietary
 `odoo-mcp-pro-admin` package and are not tracked here.
 
-## [Unreleased]
+## [4.5.0] - 2026-12-17
 
 Admin pins commit 3abba07 (#233) today, which is after 4.4.1; the next tag
 covers it and everything below.
