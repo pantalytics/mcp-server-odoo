@@ -139,6 +139,10 @@ class Json2OrmMixin:
             self._fields_cache[model] = self._call(model, "fields_get")
         return select_field_attributes(self._fields_cache[model], attributes)
 
+    def forget_fields(self, model: str) -> None:
+        """Drop the cached fields_get answer for `model`; the next call asks Odoo."""
+        self._fields_cache.pop(model, None)
+
     def create(
         self, model: str, values: Dict[str, Any], context: Optional[Dict[str, Any]] = None
     ) -> int:
@@ -265,7 +269,10 @@ class Json2OrmMixin:
             operation: One of 'read', 'write', 'create', 'unlink'
 
         Returns:
-            True if access is granted, False if denied or on error
+            True if access is granted, False if Odoo denied it
+
+        Raises:
+            OdooConnectionError: any failure that is not Odoo's answer about rights
         """
         try:
             result = self._call(model, "has_access", operation=operation)
@@ -290,7 +297,18 @@ class Json2OrmMixin:
             # needs its message, not "Operation not allowed".
             if e.error_type == BLOCKED:
                 raise
-            return False
+            # A 401 is the key, not the rights: expired or revoked. Read as
+            # False it was cached for five minutes as "not allowed" and sent
+            # the person to their admin for rights they still have.
+            if e.status_code == 401:
+                raise
+            # Only Odoo's own refusal is an answer about rights. Anything else
+            # with an envelope (a 500 while a module upgrade runs, a 422) was
+            # cached for five minutes as "not allowed"; let Odoo's own message
+            # reach the caller instead, and cache nothing.
+            if e.error_type == "AccessError" or e.status_code == 403:
+                return False
+            raise
 
     def call_method(
         self,

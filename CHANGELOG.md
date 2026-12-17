@@ -9,6 +9,78 @@ This is the public, source-available MCP server. Hosted-service features (billin
 management UI, admin dashboard, deploy infrastructure) live in the proprietary
 `odoo-mcp-pro-admin` package and are not tracked here.
 
+## [4.5.0] - 2026-12-17
+
+Admin pins commit 3abba07 (#233) today, which is after 4.4.1; the next tag
+covers it and everything below.
+
+### Security
+- `binary_field_set` connects to the address it checked. A name is resolved
+  once, in a worker thread, and the request goes to that IP with the name in
+  the Host header and as the TLS server name, so a resolver that answers
+  differently on a second lookup (DNS rebinding) never gets one. A fetch has a
+  total deadline (120 s), so a source that drips its answer cannot hold an
+  upload slot.
+- The `/web/version` probe in `detect_api_version` no longer follows a
+  redirect blindly: only to the same host (http to https) or to a host the
+  SSRF guard allows.
+
+### Added
+- `scripts/live_suite.sh <series>`: the whole test suite against a real Odoo
+  in Docker (a fresh database with demo data and an API key), failing on any
+  failure and on any skip that is not expected for that series. Green on
+  Odoo 14.0, 15.0, 16.0, 17.0, 18.0, 19.0 and 20.0. On Odoo 20 it makes a key
+  of scope `rpc`, the only kind Odoo 20 accepts for RPC. Not in CI; run it
+  before a release.
+
+### Changed
+- `message_post`'s `subtype` is Odoo's own name for it, and Odoo 20 renamed
+  both: 'Messages' and 'Notes' there, 'Discussions' and 'Note' on 14-19. The
+  result schema says so.
+- An argument a tool does not have is refused, not dropped: `id` for `ids`,
+  `group_by` for `groupby`, `filters` for `domain`. The error names the
+  argument it probably meant, and nothing is called. **Breaking** for a client
+  that sends extra keys to a tool with arguments.
+- `record_update`, `records_update`, `record_import` and `binary_field_set`
+  are marked destructive (they overwrite stored values), so clients ask first.
+- When neither version probe reaches Odoo the server stops with one sentence
+  naming `ODOO_URL`, instead of guessing XML-RPC and advising a setting that
+  does not exist. An `ODOO_URL` copied from the browser (ending in `/odoo` or
+  `/web`) is refused with the address to use.
+- The per-connection lock is keyed on `transport_owner` when a connection
+  wrapper sets it (extension contract), so per-call proxies share one lock.
+- `payment_register` refuses an amount above what is still open, unless the
+  decision says `overpay: true` (the difference stays as credit). Odoo's own
+  wizard decides what is open, in the payment's currency at the payment date,
+  so a payment from a journal in another currency is compared in that
+  currency. The answer names the currency.
+
+### Fixed
+- An expired or revoked API key on Odoo 19+ says so ("Make a new one in Odoo
+  under Preferences > Account Security") instead of reading as missing rights
+  for five minutes.
+- `model_list` says what to do when Odoo refuses `ir.model` (#233).
+- `binary_field_set` checks the record and field before downloading, and holds
+  the shared upload slot only while the bytes are in memory.
+- The payment form in the chat has a "Keep the extra as credit" box. A refused
+  amount keeps the form open and says what to tick, instead of a card naming
+  a field the form did not have.
+- On Odoo 14-18 a wrong `ODOO_DB` says "Odoo has no database named 'x' at
+  this address. Check ODOO_DB" instead of the general authentication text,
+  and an empty one says "Set ODOO_DB" instead of pointing at a setup page the
+  standalone server does not have.
+- An Odoo that stops or restarts mid-session is said in one sentence ("Odoo
+  at ... did not answer (the connection was refused); it may be stopped or
+  restarting.") instead of curl's or the socket's error text. A refused write
+  adds "Nothing was written."; a dropped one still says the outcome is
+  unknown.
+- `message_post` with `cc` on Odoo 14-18 is refused in one sentence before
+  anything is posted. Odoo 14-16 dropped the cc without a word and the tool
+  reported success; 17 and 18 answered with Odoo's own ValueError.
+- `payment_register` says what is left to pay in the invoice's currency
+  ("500.00 USD"), which differs from the payment's when the bank journal is
+  in another currency.
+
 ## [4.4.1] - 2026-12-02
 
 ### Fixed

@@ -8,7 +8,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Union
+import json
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from mcp.types import ToolAnnotations
 
@@ -30,6 +31,27 @@ from ._common import (
     validate_access,
 )
 from .field_hints import domain_field_names, unknown_fields_hint
+from .formatting import FILES_LEFT_OUT_NOTE
+
+# What one record_search answer may hold, in characters of JSON. The record
+# count alone was no cap: 500 records of ir.model.fields with every field came
+# to 736 KB, more than a client keeps in context, so the answer was dropped
+# with no way to continue. Counted on compact JSON; the answer the client
+# gets is indented, about a third larger, so this lands near 80 KB there.
+SEARCH_ANSWER_BUDGET = 60_000
+
+
+def cut_to_budget(
+    records: List[Dict[str, Any]], budget: int = SEARCH_ANSWER_BUDGET
+) -> Tuple[List[Dict[str, Any]], bool]:
+    """The records that fit in `budget`, and whether any were cut. Never empty
+    when records were found: one record over the budget is still returned."""
+    used = 0
+    for index, record in enumerate(records):
+        used += len(json.dumps(record, default=str))
+        if used > budget and index > 0:
+            return records[:index], True
+    return records, False
 
 
 class QueryToolsMixin:
@@ -73,7 +95,9 @@ class QueryToolsMixin:
                     only; ignored when self-hosting a single connection.
 
             Returns:
-                Search results with records, total count, and pagination info
+                Search results with records, total count, and pagination info.
+                A large answer is cut short: `has_more` and `next_offset` say
+                where to continue.
             """
             result = await self._handle_search_tool(
                 model, domain, fields, limit, offset, order, connection
@@ -191,6 +215,7 @@ class QueryToolsMixin:
 
                 # Determine which fields to fetch
                 fields_to_fetch = parsed_fields
+                files_left_out: List[str] = []
                 if parsed_fields is None:
                     # Use smart field selection to avoid serialization issues.
                     # This may call connection.fields_get (network on a cold
@@ -202,9 +227,10 @@ class QueryToolsMixin:
                         f"Using smart defaults for {model} search: {len(fields_to_fetch) if fields_to_fetch else 'all'} fields"
                     )
                 elif parsed_fields == ["__all__"]:
-                    # Explicit request for all fields
-                    fields_to_fetch = None  # Odoo interprets None as all fields
-                    logger.debug(f"Fetching all fields for {model} search")
+                    # Every field but images and files (base64 each).
+                    fields_to_fetch, files_left_out = await run_blocking(
+                        connection, self._all_fields_but_files, model, connection
+                    )
 
                 # Read records
                 records = []
@@ -222,13 +248,30 @@ class QueryToolsMixin:
                         records,
                     )
 
-                return {
+                records, cut = cut_to_budget(records)
+                next_offset = offset + len(records)
+                result: Dict[str, Any] = {
                     "records": records,
                     "total": total_count,
                     "limit": limit,
                     "offset": offset,
                     "model": model,
+                    "has_more": next_offset < total_count,
                 }
+                if result["has_more"]:
+                    result["next_offset"] = next_offset
+                notes = []
+                if cut:
+                    notes.append(
+                        f"Cut at {len(records)} of {total_count} records to keep the "
+                        "answer readable. Ask for fewer fields, or call again with "
+                        f"offset={next_offset}."
+                    )
+                if files_left_out:
+                    notes.append(FILES_LEFT_OUT_NOTE.format(names=", ".join(files_left_out)))
+                if notes:
+                    result["message"] = " ".join(notes)
+                return result
 
         except ValidationError:
             raise
@@ -267,6 +310,7 @@ class QueryToolsMixin:
 
                 # Determine which fields to fetch
                 fields_to_fetch = fields
+                files_left_out: List[str] = []
                 use_smart_defaults = False
                 total_fields = None
                 field_selection_method = "explicit"
@@ -282,10 +326,11 @@ class QueryToolsMixin:
                         f"Using smart defaults for {model}: {len(fields_to_fetch) if fields_to_fetch else 'all'} fields"
                     )
                 elif fields == ["__all__"]:
-                    # Explicit request for all fields
-                    fields_to_fetch = None  # Odoo interprets None as all fields
+                    # Every field but images and files (base64 each).
+                    fields_to_fetch, files_left_out = await run_blocking(
+                        connection, self._all_fields_but_files, model, connection
+                    )
                     field_selection_method = "all"
-                    logger.debug(f"Fetching all fields for {model}")
                 else:
                     # Specific fields requested
                     logger.debug(f"Fetching specific fields for {model}: {fields}")
@@ -319,6 +364,13 @@ class QueryToolsMixin:
                         field_selection_method=field_selection_method,
                         total_fields_available=total_fields,
                         note=f"Limited fields returned for performance. Use fields=['__all__'] for all fields or see odoo://{model}/fields for available fields.",
+                    )
+
+                if files_left_out:
+                    metadata = FieldSelectionMetadata(
+                        fields_returned=len(record),
+                        field_selection_method=field_selection_method,
+                        note=FILES_LEFT_OUT_NOTE.format(names=", ".join(files_left_out)),
                     )
 
                 return RecordResult(record=record, metadata=metadata)

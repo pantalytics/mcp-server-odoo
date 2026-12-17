@@ -232,6 +232,37 @@ class TestOdooJSON2ORM:
 
         assert result is False
 
+    def test_check_access_rights_raises_on_a_refused_key(self, connected_json2):
+        """A 401 (expired or revoked key) is not 'no rights': raise, never False."""
+        conn, mock_client = connected_json2
+        mock_client.post.return_value = _error_response(
+            401, {"name": "werkzeug.exceptions.Unauthorized", "message": "Invalid apikey"}
+        )
+
+        with pytest.raises(OdooExecutionError, match="Authentication failed") as exc_info:
+            conn.check_access_rights("res.partner", "read")
+        assert "Account Security" in str(exc_info.value)
+
+    def test_check_access_rights_raises_on_a_server_error(self, connected_json2):
+        """A 500 from Odoo (a module upgrade mid-flight) says nothing about rights."""
+        conn, mock_client = connected_json2
+        mock_client.post.return_value = _error_response(
+            500,
+            {"name": "psycopg2.errors.UndefinedColumn", "message": "column x does not exist"},
+        )
+
+        with pytest.raises(OdooExecutionError, match="UndefinedColumn"):
+            conn.check_access_rights("res.partner", "read")
+
+    def test_check_access_rights_false_on_an_access_error_envelope(self, connected_json2):
+        """Odoo's own AccessError is the one envelope that means no rights."""
+        conn, mock_client = connected_json2
+        mock_client.post.return_value = _error_response(
+            500, {"name": "odoo.exceptions.AccessError", "message": "No access"}
+        )
+
+        assert conn.check_access_rights("some.model", "read") is False
+
     def test_check_access_rights_raises_when_a_proxy_blocks(self, connected_json2):
         """An opaque 403 (nginx allow-list) is not a rights answer: raise it."""
         conn, mock_client = connected_json2

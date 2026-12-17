@@ -19,7 +19,7 @@ from weakref import WeakKeyDictionary
 from pydantic import Field, WithJsonSchema
 
 from ..error_handling import ValidationError
-from ..exceptions import OdooConnectionError, OdooExecutionError
+from ..exceptions import UNREACHABLE_PREFIX, OdooConnectionError, OdooExecutionError
 from ..logging_config import get_logger
 
 logger = get_logger("mcp_server_odoo.tools")
@@ -96,6 +96,12 @@ T = TypeVar("T")
 # across tenants — the whole point of task #759 — without introducing a new
 # cross-tenant bottleneck.
 #
+# A wrapper that is new on every call (the admin's per-call tracking proxy)
+# would get a lock of its own each time and serialize nothing. Such a wrapper
+# answers `transport_owner` with the object that owns the transport; the lock
+# is keyed on that. Both connection classes answer `transport_owner` with
+# themselves, so a wrapper that forwards unknown attributes gets it for free.
+#
 # A WeakKeyDictionary lets the lock disappear when the connection is evicted/
 # garbage-collected, so nothing leaks as tenants come and go.
 _connection_locks: "WeakKeyDictionary[Any, asyncio.Lock]" = WeakKeyDictionary()
@@ -108,10 +114,11 @@ def _lock_for(connection: Any) -> asyncio.Lock:
     running loop on first use, which is exactly the loop the tool handlers run
     on, so creating it here (inside an async handler) is safe.
     """
-    lock = _connection_locks.get(connection)
+    owner = getattr(connection, "transport_owner", connection)
+    lock = _connection_locks.get(owner)
     if lock is None:
         lock = asyncio.Lock()
-        _connection_locks[connection] = lock
+        _connection_locks[owner] = lock
     return lock
 
 
@@ -192,12 +199,20 @@ def odoo_error_as_validation(exc: OdooConnectionError, *, writes: bool = False) 
     """
     if isinstance(exc, OdooExecutionError):
         return ValidationError(str(exc))
-    if writes:
+    message = str(exc)
+    never_sent = False
+    if message.startswith(UNREACHABLE_PREFIX):
+        message = message[len(UNREACHABLE_PREFIX) :]
+        # A refused connection or an unknown host: the request never left.
+        never_sent = "(the connection was refused)" in message or "was not found)" in message
+    if writes and not never_sent:
         return ValidationError(
-            f"Outcome unknown: {exc}. Odoo may have applied the change. Read the "
+            f"Outcome unknown: {message.rstrip('.')}. Odoo may have applied the change. Read the "
             f"record to check before retrying."
         )
-    return ValidationError(f"Connection error: {exc}")
+    if writes:
+        message += " Nothing was written."
+    return ValidationError(f"Connection error: {message}")
 
 
 async def validate_access(

@@ -10,8 +10,6 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Generator, Optional, Tuple
 
-import requests
-
 from mcp_server_odoo.config import OdooConfig
 from mcp_server_odoo.odoo_connection import OdooConnection
 from mcp_server_odoo.server import OdooMCPServer
@@ -174,23 +172,23 @@ def validate_mcp_response(response: Dict[str, Any]) -> bool:
 
 
 def check_odoo_health(base_url: str, api_key: str) -> bool:
-    """Check if Odoo MCP endpoints are healthy."""
+    """Is Odoo up and does it take this key? Connects and signs in the way the
+    server does. (The /mcp/health and /mcp/auth/validate routes of the removed
+    REST module are gone.)"""
+    from mcp_server_odoo.config import OdooConfig
+
+    from ..conftest import live_connection
+
     try:
-        # Check health endpoint
-        response = requests.get(f"{base_url}/mcp/health", timeout=5)
-        if response.status_code != 200:
-            return False
-
-        # Check auth endpoint (it's a GET endpoint)
-        headers = {"X-API-Key": api_key}
-        response = requests.get(f"{base_url}/mcp/auth/validate", headers=headers, timeout=5)
-
-        if response.status_code == 200:
-            data = response.json()
-            return data.get("success", False) and data.get("data", {}).get("valid", False)
-
-        return False
-
+        config = OdooConfig.from_env()
+        config.url = base_url
+        config.password = None  # the key alone: a password would let a bad key through
+        config.api_key = api_key
+        conn = live_connection(config)
+        conn.connect()
+        conn.authenticate()
+        conn.disconnect()
+        return True
     except Exception as e:
         logger.error(f"Health check failed: {e}")
         return False

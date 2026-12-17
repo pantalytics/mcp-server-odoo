@@ -18,6 +18,8 @@ from mcp_server_odoo.error_handling import (
 from mcp_server_odoo.odoo_connection import OdooConnection, OdooConnectionError
 from mcp_server_odoo.resources import OdooResourceHandler
 
+from .conftest import live_connection
+
 
 @pytest.fixture
 def mock_config():
@@ -78,11 +80,7 @@ def real_config():
 @pytest.fixture
 def real_connection(real_config):
     """Create a real Odoo connection using the appropriate backend."""
-    if real_config.api_version == "json2":
-        from mcp_server_odoo.odoo_json2_connection import OdooJSON2Connection
-
-        return OdooJSON2Connection(real_config)
-    return OdooConnection(real_config)
+    return live_connection(real_config)
 
 
 class TestSearchResource:

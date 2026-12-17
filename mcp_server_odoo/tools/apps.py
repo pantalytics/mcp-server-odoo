@@ -69,7 +69,7 @@ class RegisterPaymentToolsMixin:
             title="Register Payment (form)",
             annotations=ToolAnnotations(
                 read_only_hint=False,
-                destructive_hint=False,
+                destructive_hint=False,  # adds a payment, overwrites nothing; the form asks first
                 idempotent_hint=False,
                 open_world_hint=True,
             ),

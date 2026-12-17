@@ -28,6 +28,9 @@
   form { display: grid; gap: 10px; }
   label { display: grid; gap: 4px; font-weight: 600; }
   label small { font-weight: 400; color: var(--muted); }
+  label.check { display: flex; gap: 8px; align-items: flex-start; font-weight: 600; }
+  label.check input { margin-top: 3px; }
+  label.check span small { display: block; }
   input { padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px;
     background: var(--field-bg); color: var(--fg); font: inherit; }
   input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -96,6 +99,18 @@
   }
   function card(kind, text) { return el("div", { "class": "card " + kind, text: text }); }
 
+  // The server's refusal speaks to the assistant ("add overpay: true"). In the
+  // form the same choice is a tick box, so say that instead; a card with no
+  // form under it sends the person back to the assistant.
+  var OVERPAY_HINT = /\s*To keep the difference as credit, add overpay: true\.?/;
+  function plain(text, inForm) {
+    text = String(text || "").replace(/^Error executing tool [\w.]+: /, "");
+    return text.replace(OVERPAY_HINT, inForm
+      ? " To pay it anyway, tick Keep the extra as credit and register again."
+      : " To pay it anyway, ask the assistant to keep the extra as credit.");
+  }
+  function errorText(res) { return (((res && res.content) || [])[0] || {}).text || "The call failed."; }
+
   function structured(params) {
     if (params.structuredContent) return params.structuredContent;
     var text = ((params.content || []).filter(function (c) { return c.type === "text"; })[0] || {}).text;
@@ -103,7 +118,7 @@
   }
 
   function onToolResult(params) {
-    if (params.isError) { show(card("err", (((params.content || [])[0]) || {}).text || "The call failed.")); return; }
+    if (params.isError) { show(card("err", plain(errorText(params), false))); return; }
     var r = structured(params); if (!r) { show(card("err", "No result received.")); return; }
     if (r.result_kind === "action" && r.followup && r.followup.wizard === "account.payment.register") { renderForm(r); return; }
     renderOutcome(r);
@@ -133,8 +148,15 @@
       field("journal_id", "Journal", (fields.journal_id || {}).description || "Payment journal id", "number", { min: "1", step: "1" }),
       field("amount", "Amount", (fields.amount || {}).description || "Amount to register", "number", { min: "0", step: "0.01" }),
       field("payment_date", "Payment date", (fields.payment_date || {}).description || "YYYY-MM-DD", "date"),
-      field("communication", "Memo", (fields.communication || {}).description || "Memo on the payment", "text")
+      field("communication", "Memo", (fields.communication || {}).description || "Memo on the payment", "text"),
+      el("label", { "class": "check" }, [
+        el("input", { name: "overpay", type: "checkbox" }),
+        el("span", {}, [ el("span", { text: "Keep the extra as credit" }),
+          el("small", { text: "Tick only to pay more than is open. The difference stays on the account as credit." }) ])
+      ])
     ]);
+    var problem = el("div", { "class": "card err", hidden: "" });
+    form.appendChild(problem);
     // type=button, not submit: a sandbox without allow-forms (the host's
     // default) blocks native submission before any submit event fires.
     var submit = el("button", { type: "button", "class": "primary", text: "Register payment" });
@@ -153,23 +175,28 @@
       if (a) decision.amount = parseFloat(a);
       if (d) decision.payment_date = d;
       if (c) decision.communication = c;
+      if (fd.get("overpay")) decision.overpay = true;
       var args = { model: (toolArgs && toolArgs.model) || r.model, ids: (toolArgs && toolArgs.ids) || [], decision: decision };
       if (toolArgs && toolArgs.connection) args.connection = toolArgs.connection;
       submitting = true; submit.disabled = true; status.textContent = "Registering…";
+      problem.hidden = true;
+      // A refusal keeps the form, so the person can change the amount or tick
+      // the box and register again without starting over.
+      function refused(text) {
+        submitting = false; submit.disabled = false; status.textContent = "";
+        problem.textContent = plain(text, true); problem.hidden = false; requestAnimationFrame(resize);
+      }
       request("tools/call", { name: "payment_register", arguments: args }).then(function (res) {
-        submitting = false;
         var out = res.isError ? null : structured(res);
-        if (!out) { status.textContent = ""; submit.disabled = false; show(card("err", (((res.content || [])[0]) || {}).text || "The call failed.")); return; }
+        if (!out) { refused(errorText(res)); return; }
+        submitting = false;
         renderOutcome(out);
         // Tell the model what happened, so the conversation can carry on from it.
         request("ui/update-model-context", {
           content: [{ type: "text", text: out.message || "Payment registered." }],
           structuredContent: out
         }).catch(function () {});
-      }).catch(function (err) {
-        submitting = false; submit.disabled = false; status.textContent = "";
-        show(card("err", (err && err.message) || "The call failed."));
-      });
+      }).catch(function (err) { refused((err && err.message) || "The call failed."); });
     }
     submit.addEventListener("click", onSubmit);
     form.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); onSubmit(); } });

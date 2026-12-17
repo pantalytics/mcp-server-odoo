@@ -14,6 +14,7 @@ initialized in `core.OdooConnection.__init__`.
 
 import json
 import logging
+import re
 import urllib.error
 import urllib.request
 import xmlrpc.client
@@ -22,6 +23,23 @@ from typing import List, Optional
 from ..exceptions import OdooConnectionError
 
 logger = logging.getLogger(__name__)
+
+_MISSING_DATABASE = re.compile(r'database "([^"]*)" does not exist')
+
+
+def _refuse_missing_database(fault: xmlrpc.client.Fault, database: str) -> None:
+    """Say a wrong database name in one sentence, as the JSON/2 client does.
+
+    Odoo 14-18 answers an authenticate on a database that does not exist with
+    a Fault carrying PostgreSQL's 'database "x" does not exist' under a server
+    traceback; without this it read as the generic "Authentication failed"
+    about keys and logins. The sentence names no setting (the standalone
+    server adds "Check ODOO_DB").
+    """
+    found = _MISSING_DATABASE.search(str(fault.faultString))
+    if found:
+        name = database or found.group(1)
+        raise OdooConnectionError(f"Odoo has no database named '{name}' at this address.") from None
 
 
 class OdooConnectionAuthMixin:
@@ -161,6 +179,7 @@ class OdooConnectionAuthMixin:
             return False
 
         except xmlrpc.client.Fault as e:
+            _refuse_missing_database(e, database)
             # Handle specific Odoo authentication errors
             fault_string = str(e.faultString).lower()
             if "access denied" in fault_string or "wrong login" in fault_string:
@@ -285,6 +304,7 @@ class OdooConnectionAuthMixin:
                 return False
 
         except xmlrpc.client.Fault as e:
+            _refuse_missing_database(e, database)
             logger.warning(f"Authentication fault: {e}")
             return False
         except Exception as e:
@@ -315,10 +335,10 @@ class OdooConnectionAuthMixin:
                 # Single-DB instance, authenticate with empty string
                 db_name = ""
             else:
-                raise OdooConnectionError(
-                    "Database name is required for self-hosted Odoo. "
-                    "Set it in Advanced settings on the setup page."
-                )
+                # The sentence names no setting (the hosted product calls it
+                # something else; admin keys on "Database name is required").
+                # The standalone server adds its own advice.
+                raise OdooConnectionError("Database name is required for self-hosted Odoo.")
 
         logger.info(f"Authenticating in standard MCP mode for database '{db_name}'")
 
@@ -368,9 +388,7 @@ class OdooConnectionAuthMixin:
                 "(3) your Odoo login email matches your sign-up email (for Odoo 14-18)."
             )
         else:
-            raise OdooConnectionError(
-                "No authentication method configured. Please provide an API key in the setup page."
-            )
+            raise OdooConnectionError("No API key or password is configured.")
 
     @property
     def is_authenticated(self) -> bool:

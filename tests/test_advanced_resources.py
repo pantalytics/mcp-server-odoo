@@ -12,6 +12,8 @@ from mcp_server_odoo.config import OdooConfig, load_config
 from mcp_server_odoo.odoo_connection import OdooConnection
 from mcp_server_odoo.resources import OdooResourceHandler
 
+from .conftest import live_connection
+
 # Import skip_on_rate_limit decorator
 from .test_xmlrpc_operations import skip_on_rate_limit
 
@@ -375,8 +377,4 @@ def real_config():
 @pytest.fixture
 def real_connection(real_config):
     """Create a real Odoo connection using the appropriate backend."""
-    if real_config.api_version == "json2":
-        from mcp_server_odoo.odoo_json2_connection import OdooJSON2Connection
-
-        return OdooJSON2Connection(real_config)
-    return OdooConnection(real_config)
+    return live_connection(real_config)

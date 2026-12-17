@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 from typing import Any, Dict, Optional
+from urllib.parse import urlparse
 
 from mcp.server import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
@@ -43,7 +44,7 @@ logger = get_logger(__name__)
 
 # Server version. Must match __version__ and pyproject.toml; enforced by
 # tests/test_version_consistency.py so it cannot silently drift.
-SERVER_VERSION = "4.4.1"
+SERVER_VERSION = "4.5.0"
 GIT_COMMIT = os.environ.get("GIT_COMMIT", "unknown")
 _BUILD_ORIGIN = "pnl-mcp-7f3a"  # Pantalytics provenance tag
 
@@ -139,6 +140,56 @@ def create_fastmcp_app(
     return app
 
 
+def _refuse_page_path(url: str) -> None:
+    """Refuse an ODOO_URL copied from the browser with a page path on it.
+
+    Odoo 17+ shows https://example.com/odoo/... in the address bar; the API
+    lives at the root, so that URL reaches nothing and the error said so in
+    protocol words. Say it in the person's words instead.
+    """
+    parsed = urlparse(url)
+    path = parsed.path.rstrip("/")
+    for page in ("/odoo", "/web"):
+        if path == page or path.startswith(page + "/"):
+            root = f"{parsed.scheme}://{parsed.netloc}"
+            raise ConfigurationError(
+                f"ODOO_URL ends in a page address ({page}). Use the address of your "
+                f"Odoo without it: {root}"
+            )
+
+
+_SETTING_ADVICE = (
+    ("Odoo has no database named", "Check ODOO_DB (leave it empty on Odoo.sh)."),
+    ("Odoo could not tell which database to use", "Set ODOO_DB to your database name."),
+    ("Odoo 19 and later need an API key", "Set ODOO_API_KEY."),
+    ("Database name is required", "Set ODOO_DB to your database name."),
+    ("No API key or password is configured", "Set ODOO_API_KEY."),
+)
+
+
+def _standalone_advice(error: OdooConnectionError, config: OdooConfig) -> OdooConnectionError:
+    """Add the setting to change to a connection error, for this server only.
+
+    The connection classes are a library the hosted product uses too, where
+    there are no environment variables, so their sentences name none. Here
+    the person starting the server set them, so say which one.
+    """
+    message = str(error)
+    for start, advice in _SETTING_ADVICE:
+        if message.startswith(start):
+            return OdooConnectionError(f"{message} {advice}")
+    if (
+        config.api_version == "xmlrpc"
+        and config.api_key
+        and not config.username
+        and message.startswith("Authentication failed")
+    ):
+        return OdooConnectionError(
+            "Odoo 14 to 18 also needs ODOO_USER: the login of the user who made this API key."
+        )
+    return error
+
+
 class OdooMCPServer:
     """Main MCP server class for Odoo integration.
 
@@ -182,18 +233,17 @@ class OdooMCPServer:
             try:
                 logger.info("Establishing connection to Odoo...")
                 with perf_logger.track_operation("connection_setup"):
+                    _refuse_page_path(self.config.url)
                     # Auto-detect API version from Odoo server version
                     api_version, server_version = detect_api_version(self.config.url)
                     if api_version == "unknown":
-                        # Both XML-RPC and /web/version probes failed. In OSS
-                        # standalone usage we have no UI to ask the user, so
-                        # fall back to xmlrpc and let authenticate() raise with
-                        # the real reason.
-                        logger.warning(
-                            "Could not auto-detect Odoo version; falling back to xmlrpc. "
-                            "If you are on Odoo 19+, set ODOO_API_VERSION=json2 explicitly."
+                        # Both XML-RPC and /web/version probes failed. Guessing
+                        # xmlrpc here ended in an unrelated error on Odoo 19+
+                        # (a 400 on /xmlrpc, an auth failure) and hid the cause.
+                        raise OdooConnectionError(
+                            f"Could not reach Odoo at {self.config.url}. Check ODOO_URL: "
+                            "it is the address of your Odoo, without /odoo or /web at the end."
                         )
-                        api_version = "xmlrpc"
                     self.config.api_version = api_version
                     logger.info(
                         f"Auto-detected api_version={api_version}"
@@ -212,8 +262,11 @@ class OdooMCPServer:
                         )
 
                     # Connect and authenticate
-                    self.connection.connect()
-                    self.connection.authenticate()
+                    try:
+                        self.connection.connect()
+                        self.connection.authenticate()
+                    except OdooConnectionError as e:
+                        raise _standalone_advice(e, self.config) from None
 
                 logger.info(f"Successfully connected to Odoo at {self.config.url}")
 

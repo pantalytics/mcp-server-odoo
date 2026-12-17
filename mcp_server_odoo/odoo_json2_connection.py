@@ -25,6 +25,7 @@ from .exceptions import (  # noqa: F401
     OdooConnectionError,
     OdooExecutionError,
     OdooTimeoutError,
+    odoo_unreachable,
 )
 from .odoo_json2_orm import Json2OrmMixin
 
@@ -155,6 +156,10 @@ class OdooJSON2Connection(Json2OrmMixin):
                 raise OdooTimeoutError(
                     f"Request timeout after {self.timeout}s: {model}/{method}"
                 ) from None
+            plain = odoo_unreachable(self._base_url, msg)
+            if plain is not None:
+                logger.warning(f"Odoo did not answer {model}/{method}: {e}")
+                raise plain from e
             if "resolve" in msg or "connect" in msg:
                 raise OdooConnectionError(f"Connection failed: {e}") from e
             raise OdooConnectionError(f"HTTP error: {e}") from e
@@ -186,7 +191,11 @@ class OdooJSON2Connection(Json2OrmMixin):
         if status == 401:
             # Kept as-is: the admin layer's connect checks match on these words
             raise OdooExecutionError(
-                f"Authentication failed: {error_msg}", error_type=error_type, status_code=status
+                f"Authentication failed: {error_msg}. Odoo refused the API key; it may "
+                "have expired or been revoked. Make a new one in Odoo under "
+                "Preferences > Account Security.",
+                error_type=error_type,
+                status_code=status,
             )
         if error_type is not None or status in (403, 404, 422):
             label = error_type or {403: "AccessError", 404: "NotFound", 422: "UserError"}.get(
@@ -357,9 +366,7 @@ class OdooJSON2Connection(Json2OrmMixin):
             raise OdooConnectionError("Not connected. Call connect() first.")
 
         if not self.config.api_key:
-            raise OdooConnectionError(
-                "API key required for JSON/2 authentication. Set ODOO_API_KEY."
-            )
+            raise OdooConnectionError("Odoo 19 and later need an API key to connect.")
 
         # Resolve database (optional for single-db instances like odoo.sh)
         self._database = database or self.config.database
@@ -399,12 +406,37 @@ class OdooJSON2Connection(Json2OrmMixin):
                 f"Authenticated via JSON/2 as UID {self._uid} on database '{self._database}'"
             )
 
+        except OdooExecutionError as e:
+            # res.users/context_get exists on every Odoo, so a 404 here is Odoo
+            # saying it picked no database (its "No database is selected" HTML
+            # page), not a missing route. The sentence names no setting: the
+            # hosted product calls it something else, and the standalone
+            # server adds its own advice (server._standalone_advice).
+            if e.status_code != 404:
+                raise
+            if self._database:
+                raise OdooConnectionError(
+                    f"Odoo has no database named '{self._database}' at this address."
+                ) from None
+            raise OdooConnectionError(
+                "Odoo could not tell which database to use at this address."
+            ) from None
         except OdooConnectionError:
             raise
         except Exception as e:
             raise OdooConnectionError(f"Authentication failed: {e}") from e
 
     # --- Properties ---
+
+    @property
+    def transport_owner(self) -> "OdooJSON2Connection":
+        """The object that owns this transport: the connection itself.
+
+        A wrapper that forwards attributes (admin's per-call tracking proxy)
+        answers with the wrapped connection, so `tools._common.run_blocking`
+        keys one lock per real transport however many wrappers there are.
+        """
+        return self
 
     @property
     def is_connected(self) -> bool:

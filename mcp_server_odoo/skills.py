@@ -18,6 +18,7 @@ from mcp.server import MCPServer
 from mcp.types import Annotations, ToolAnnotations
 
 from .logging_config import get_logger
+from .tools.strict_args import forbid_unknown_arguments
 
 logger = get_logger(__name__)
 
@@ -295,6 +296,9 @@ def register_skills(app: MCPServer, on_call: Optional[SkillCallHook] = None) -> 
         except OSError as e:
             logger.warning(f"skill_get({name!r}) read failed: {e}")
             return ""
+
+    for tool_name in ("skill_find", "skill_get"):
+        forbid_unknown_arguments(app, tool_name)
 
     logger.info(
         f"Registered {len(skills)} skill resources "

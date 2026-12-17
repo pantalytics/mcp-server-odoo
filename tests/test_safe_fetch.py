@@ -25,6 +25,15 @@ from mcp_server_odoo import safe_fetch
 from mcp_server_odoo.error_handling import ValidationError
 from mcp_server_odoo.safe_fetch import fetch_blocked, fetch_bytes, is_unreachable_host
 
+_PROXY_VARS = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
+
+
+@pytest.fixture(autouse=True)
+def _no_outbound_proxy(monkeypatch):
+    """A proxy in the environment switches pinning off; test without one."""
+    for var in _PROXY_VARS:
+        monkeypatch.delenv(var, raising=False)
+
 
 def _fake_getaddrinfo(mapping):
     """socket.getaddrinfo stand-in: host -> ip, gaierror when unknown."""
@@ -259,3 +268,93 @@ async def test_opt_out_lets_a_lan_fetch_through(monkeypatch):
     t = _transport(monkeypatch)
     monkeypatch.setenv(safe_fetch.ALLOW_PRIVATE_FETCH_ENV, "true")
     assert await _fetch("http://127.0.0.1:8069/secret", t) == CANARY
+
+
+@pytest.mark.asyncio
+async def test_connection_goes_to_the_checked_address(monkeypatch):
+    """DNS rebinding: the first lookup says public, every later one says
+    loopback. The request must go to the address that was checked, with the
+    name kept for Host and TLS, so a second lookup never happens."""
+    answers = iter(["8.8.8.8"])
+
+    def rebinding(host, *args, **kwargs):
+        ip = next(answers, "127.0.0.1")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", rebinding)
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.host, request.headers.get("host"), request.extensions))
+        if request.url.host != "8.8.8.8":
+            return httpx.Response(200, content=CANARY)
+        return httpx.Response(200, content=PUBLIC)
+
+    body = await _fetch("https://rebind.example.com/file", httpx.MockTransport(handler))
+
+    assert body == PUBLIC
+    assert seen[0][0] == "8.8.8.8"
+    assert seen[0][1] == "rebind.example.com"
+    assert seen[0][2].get("sni_hostname") == "rebind.example.com"
+
+
+@pytest.mark.asyncio
+async def test_relative_redirect_keeps_the_name(monkeypatch):
+    t = _transport(monkeypatch)
+    hosts = []
+    inner = t.handle_async_request
+
+    async def spy(request):
+        hosts.append(request.headers.get("host"))
+        return await inner(request)
+
+    t.handle_async_request = spy
+    assert await _fetch("https://public.example.com/to-public", t) == PUBLIC
+    assert hosts == ["public.example.com", "public.example.com"]
+
+
+@pytest.mark.asyncio
+async def test_name_is_resolved_off_the_event_loop(monkeypatch):
+    """A slow resolver must not stall every other tenant on the loop."""
+    import threading
+
+    threads = []
+
+    def recording(host, *args, **kwargs):
+        threads.append(threading.current_thread())
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", recording)
+    transport = httpx.MockTransport(lambda r: httpx.Response(200, content=PUBLIC))
+    assert await _fetch("https://public.example.com/file", transport) == PUBLIC
+    assert threads and all(t is not threading.main_thread() for t in threads)
+
+
+@pytest.mark.asyncio
+async def test_a_dripping_source_hits_the_deadline(monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(socket, "getaddrinfo", _fake_getaddrinfo({"slow.example.com": "8.8.8.8"}))
+
+    async def handler(request):
+        await asyncio.sleep(5)
+        return httpx.Response(200, content=PUBLIC)
+
+    with pytest.raises(ValidationError, match="longer than"):
+        await _fetch("https://slow.example.com/file", httpx.MockTransport(handler), deadline=0.2)
+
+
+@pytest.mark.asyncio
+async def test_behind_a_proxy_the_name_is_checked_but_not_pinned(monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.internal:3128")
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        _fake_getaddrinfo({"cdn.example.com": "10.0.0.9", "public.example.com": "8.8.8.8"}),
+    )
+    transport = httpx.MockTransport(lambda r: httpx.Response(200, content=PUBLIC))
+    with pytest.raises(ValidationError, match="private or internal"):
+        await _fetch("https://cdn.example.com/file", transport)
+
+    url = "https://public.example.com/x"
+    assert safe_fetch._pinned_target(url, what="source") == (url, None)

@@ -111,7 +111,7 @@ ODOO_URL=https://your-odoo.com ODOO_API_KEY=your_api_key \
 |----------|----------|---------|-------------|
 | `ODOO_URL` | Yes | -- | Odoo server URL (e.g., `https://mycompany.odoo.com`) |
 | `ODOO_API_KEY` | Yes* | -- | Odoo API key (preferred) |
-| `ODOO_USER` | -- | -- | Odoo username (fallback if no API key) |
+| `ODOO_USER` | Odoo 14-18 | -- | Login of the Odoo user. On Odoo 14 to 18, also with an API key: the user who made the key |
 | `ODOO_PASSWORD` | -- | -- | Odoo password (required with username) |
 | `ODOO_DB` | No | -- | Database name (self-hosted Odoo with multiple databases only) |
 | `ODOO_MCP_TRANSPORT` | No | `stdio` | `stdio` or `streamable-http` |
@@ -124,7 +124,7 @@ ODOO_URL=https://your-odoo.com ODOO_API_KEY=your_api_key \
 | `ODOO_MCP_MAX_SMART_FIELDS` | No | `15` | Max fields in smart field selection |
 | `ODOO_MCP_ALLOW_PRIVATE_FETCH` | No | `false` | Let `binary_field_set` fetch from private/LAN addresses. Off by default (SSRF guard); only for self-hosting with a file server on your own network |
 
-*Either `ODOO_API_KEY` or `ODOO_USER` + `ODOO_PASSWORD`. API key is strongly preferred.
+*Either `ODOO_API_KEY` or `ODOO_USER` + `ODOO_PASSWORD`. API key is strongly preferred. On Odoo 14 to 18 an API key also needs `ODOO_USER`.
 
 ---
 

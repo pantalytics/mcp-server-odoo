@@ -242,6 +242,20 @@ class OdooConnection(OdooConnectionAuthMixin, OdooConnectionOrmMixin):
         """Close the connection (alias for disconnect)."""
         self.disconnect()
 
+    def forget_fields(self, model: str) -> None:
+        """Drop the cached fields_get answer for `model`; the next call asks Odoo."""
+        self._performance_manager.forget_fields(model)
+
+    @property
+    def transport_owner(self) -> "OdooConnection":
+        """The object that owns this transport: the connection itself.
+
+        A wrapper that forwards attributes (admin's per-call tracking proxy)
+        answers with the wrapped connection, so `tools._common.run_blocking`
+        keys one lock per real transport however many wrappers there are.
+        """
+        return self
+
     @property
     def is_connected(self) -> bool:
         """Check if currently connected."""

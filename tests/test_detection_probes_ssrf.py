@@ -44,3 +44,39 @@ def test_probes_never_follow_redirects():
         assert c.kwargs.get("allow_redirects") is False, (
             f"probe call {c} must not follow redirects (SSRF)"
         )
+
+
+def _resp(status, location=None, json_data=None):
+    r = MagicMock()
+    r.status_code = status
+    r.headers = {"location": location} if location else {}
+    r.json.return_value = json_data or {}
+    return r
+
+
+def test_version_detect_does_not_follow_a_redirect_to_an_internal_host():
+    """detect_api_version: a member's URL that 302s to the metadata address."""
+    from mcp_server_odoo import version_detect as vd
+
+    fake = MagicMock()
+    fake.get.side_effect = [_resp(302, "http://169.254.169.254/latest/meta-data/")]
+    with patch.object(vd, "cffi_requests", fake):
+        assert vd._detect_via_web_version("https://acme.example.com", 5) is None
+    assert fake.get.call_count == 1
+    assert fake.get.call_args.kwargs["allow_redirects"] is False
+
+
+def test_version_detect_follows_http_to_https_on_the_same_host():
+    from mcp_server_odoo import version_detect as vd
+
+    fake = MagicMock()
+    fake.get.side_effect = [
+        _resp(301, "https://odoo.lan/web/version"),
+        _resp(200, json_data={"version": "19.0", "version_info": [19, 0]}),
+    ]
+    with patch.object(vd, "cffi_requests", fake):
+        assert vd._detect_via_web_version("http://odoo.lan", 5) == ("json2", "19.0")
+    assert [c.args[0] for c in fake.get.call_args_list] == [
+        "http://odoo.lan/web/version",
+        "https://odoo.lan/web/version",
+    ]

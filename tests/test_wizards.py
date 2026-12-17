@@ -201,6 +201,76 @@ class TestWizardFollowup:
         assert vals_arg == {"journal_id": 7}
 
     @pytest.mark.asyncio
+    async def test_register_payment_says_what_is_left_to_pay(self, handler, mock_connection):
+        """The same payment registered twice paid twice; the answer now shows
+        the open amount, so a second payment reads as an amount gone down twice."""
+        mock_connection.call_method.side_effect = [PAYMENT_ACTION, True]
+        mock_connection.create.return_value = 77
+        mock_connection.read.side_effect = [
+            [{"id": 77, "payment_difference": 15.0, "currency_id": [1, "EUR"]}],
+            [{"id": 57, "name": "INV/2026/00057", "amount_residual": 15.0}],
+        ]
+
+        result = await handler._handle_execute_method_tool(
+            "account.move", "action_register_payment", ids=[57], decision={"amount": 50.0}
+        )
+
+        assert "Payment of 50.00 EUR registered." in result["message"]
+        assert "Left to pay: INV/2026/00057: 15.0." in result["message"]
+        mock_connection.read.assert_called_with(
+            "account.move", [57], ["name", "amount_residual", "currency_id"]
+        )
+
+    @pytest.mark.asyncio
+    async def test_left_to_pay_is_in_the_invoices_currency(self, handler, mock_connection):
+        """Live on Odoo 17: a USD invoice paid from a EUR bank. The payment is
+        in EUR, what is left is in USD, and a bare number read as EUR."""
+        mock_connection.call_method.side_effect = [PAYMENT_ACTION, True]
+        mock_connection.create.return_value = 77
+        mock_connection.read.side_effect = [
+            [{"id": 77, "payment_difference": 450.0, "currency_id": [1, "EUR"]}],
+            [
+                {
+                    "id": 57,
+                    "name": "INV/2026/00057",
+                    "amount_residual": 500.0,
+                    "currency_id": [2, "USD"],
+                }
+            ],
+        ]
+
+        result = await handler._handle_execute_method_tool(
+            "account.move", "action_register_payment", ids=[57], decision={"amount": 450.0}
+        )
+
+        assert "Payment of 450.00 EUR registered." in result["message"]
+        assert "Left to pay: INV/2026/00057: 500.00 USD." in result["message"]
+
+    @pytest.mark.asyncio
+    async def test_register_payment_bad_amount_is_one_plain_line(self, handler, mock_connection):
+        mock_connection.call_method.side_effect = [PAYMENT_ACTION]
+
+        with pytest.raises(ValidationError) as exc:
+            await handler._handle_execute_method_tool(
+                "account.move", "action_register_payment", ids=[57], decision={"amount": "lots"}
+            )
+
+        message = str(exc.value)
+        assert "amount: Input should be a valid number" in message
+        assert "pydantic.dev" not in message and "\n" not in message
+        mock_connection.create.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_followup_hint_does_not_name_another_tool(self, handler, mock_connection):
+        mock_connection.call_method.side_effect = [PAYMENT_ACTION]
+
+        result = await handler._handle_execute_method_tool(
+            "account.move", "action_register_payment", ids=[57]
+        )
+
+        assert "method_execute" not in result["followup"]["hint"]
+
+    @pytest.mark.asyncio
     async def test_register_payment_preserves_action_active_ids(self, handler, mock_connection):
         """Bug guard: do not clobber active_model/active_ids the action set."""
         action = {
@@ -249,7 +319,7 @@ class TestWizardFollowup:
         )
 
         fields = result["followup"]["decision_fields"]
-        assert set(fields) == {"journal_id", "amount", "payment_date", "communication"}
+        assert set(fields) == {"journal_id", "amount", "payment_date", "communication", "overpay"}
         assert result["followup"]["wizard"] == "account.payment.register"
 
     @pytest.mark.asyncio

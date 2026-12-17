@@ -44,7 +44,9 @@ class MCPTestClient:
             server_params = StdioServerParameters(
                 command=self.server_command[0],
                 args=self.server_command[1:] if len(self.server_command) > 1 else [],
-                env=None,  # Will inherit current environment
+                # mcp 2.x passes only a safe subset when env is None, which
+                # drops ODOO_URL and friends: hand the whole environment over.
+                env=dict(os.environ),
             )
 
             # Connect to server

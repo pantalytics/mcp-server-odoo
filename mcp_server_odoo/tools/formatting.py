@@ -9,14 +9,42 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from ..connection_protocol import OdooConnectionProtocol
 from ._common import logger
 
+FILES_LEFT_OUT_NOTE = "Images and files left out: {names}. Ask for one by name to get it."
+
 
 class FormattingMixin:
     """Datetime formatting and smart default field selection."""
+
+    def _all_fields_but_files(
+        self, model: str, connection: OdooConnectionProtocol
+    ) -> Tuple[Optional[List[str]], List[str]]:
+        """The field list for fields=['__all__'], without images and files.
+
+        Odoo reads every binary field as base64, and image.mixin alone holds
+        five sizes of one picture plus five avatar computes, so a single
+        res.partner went past the answer budget. Returns (fields to read,
+        files left out); (None, []) when the fields cannot be listed.
+        """
+        try:
+            fields_info = connection.fields_get(model)
+        except Exception as e:
+            logger.warning(f"Could not list the fields of {model}: {e}")
+            return None, []
+        if not isinstance(fields_info, dict):
+            return None, []
+        files = sorted(
+            name
+            for name, info in fields_info.items()
+            if isinstance(info, dict) and info.get("type") in ("binary", "image")
+        )
+        if not files:
+            return None, []
+        return [name for name in fields_info if name not in files], files
 
     def _format_datetime(self, value: str) -> str:
         """Format datetime values to ISO 8601 with timezone."""

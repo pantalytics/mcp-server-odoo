@@ -27,6 +27,7 @@ from typing import Any, Callable, Dict, List, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..connection_protocol import OdooConnectionProtocol
+from ..error_handling import ValidationError
 
 # --- Per-wizard decision schemas (primitive fields only, per the MCP
 #     elicitation spec: no nested objects or arrays of objects). ---
@@ -65,6 +66,12 @@ class RegisterPaymentDecision(_Decision):
     )
     communication: Optional[str] = Field(
         default=None, description="Memo on the payment. Omit for Odoo's default."
+    )
+    overpay: Optional[bool] = Field(
+        default=None,
+        description=(
+            "Set true only to register more than is still open; the difference stays as credit."
+        ),
     )
 
 
@@ -161,7 +168,12 @@ def _apply_register_payment(
 ) -> Dict[str, Any]:
     ctx = _build_context(action, origin_model, origin_ids)
     vals = {k: v for k, v in data.items() if v is not None}
+    overpay = vals.pop("overpay", False)
+    amount = vals.get("amount")
     wiz_id = connection.create("account.payment.register", vals, context=ctx)
+    extra, currency = _check_overpayment(
+        connection, wiz_id, origin_model, origin_ids, amount, overpay
+    )
     # Pass ctx to the completion call too: action_create_payments reads the
     # wizard's own fields so it works without it, but a wizard completion can
     # read env.context (as stock's backorder process() does), so keep the
@@ -169,11 +181,119 @@ def _apply_register_payment(
     result = connection.call_method(
         "account.payment.register", "action_create_payments", ids=[wiz_id], context=ctx
     )
+    paid = (
+        "Payment registered."
+        if amount is None
+        else f"Payment of {_money(amount, currency)} registered."
+    )
+    if extra > 0:
+        paid += f" That is {_money(extra, currency)} more than was open; it stays as credit."
     return {
         "completion_method": "action_create_payments",
         "result": result,
-        "message": "Payment registered.",
+        "message": paid + _left_to_pay(connection, origin_model, origin_ids),
     }
+
+
+def _money(value: float, currency: str) -> str:
+    return f"{value:,.2f} {currency}" if currency else f"{value:,.2f}"
+
+
+def _check_overpayment(
+    connection: OdooConnectionProtocol,
+    wiz_id: int,
+    model: str,
+    ids: List[int],
+    amount: Optional[float],
+    overpay: bool,
+) -> tuple:
+    """Refuse an amount above what is open, unless asked for.
+
+    Odoo books any amount and keeps the rest as credit, so a misread amount
+    (a decimal separator, a digit too many) moved money and the answer read
+    as a clean full payment. The wizard is asked, not the invoices: its
+    ``payment_difference`` is what is open minus the amount, both in the
+    payment's currency (the journal's), converted at the payment date the
+    way Odoo's own form does it. Adding up ``amount_residual`` compared a
+    payment in one currency with invoices in another.
+
+    Returns ``(extra, currency)``: the amount paid above what was open (0 when
+    not above it, or when the wizard cannot say) and the payment's currency.
+    """
+    if amount is None:
+        return 0.0, ""
+    try:
+        wizard = connection.read(
+            "account.payment.register", [wiz_id], ["payment_difference", "currency_id"]
+        )
+    except Exception:
+        return 0.0, ""
+    if not isinstance(wizard, list) or not wizard or not isinstance(wizard[0], dict):
+        return 0.0, ""
+    currency_field = wizard[0].get("currency_id")
+    currency = (
+        str(currency_field[1])
+        if isinstance(currency_field, (list, tuple)) and len(currency_field) > 1
+        else ""
+    )
+    difference = wizard[0].get("payment_difference")
+    if not isinstance(difference, (int, float)):
+        return 0.0, currency
+    extra = round(-float(difference), 2)
+    if extra <= 0:
+        return 0.0, currency
+    if not overpay:
+        open_amount = round(float(amount) + float(difference), 2)
+        names = _record_names(connection, model, ids)
+        verb = "has" if len(ids) == 1 else "have"
+        raise ValidationError(
+            f"{names} {verb} {_money(open_amount, currency)} open; the amount is "
+            f"{_money(float(amount), currency)}. Nothing was paid. "
+            "To keep the difference as credit, add overpay: true."
+        )
+    return extra, currency
+
+
+def _record_names(connection: OdooConnectionProtocol, model: str, ids: List[int]) -> str:
+    """The invoices' numbers for a refusal, or "These records" when unreadable."""
+    try:
+        rows = connection.read(model, ids, ["display_name"])
+    except Exception:
+        rows = None
+    if isinstance(rows, list) and rows and all(isinstance(r, dict) for r in rows):
+        return ", ".join(str(r.get("display_name") or r.get("id")) for r in rows)
+    return "These records"
+
+
+def _left_to_pay(connection: OdooConnectionProtocol, model: str, ids: List[int]) -> str:
+    """What is still open on the paid invoices, so a payment registered twice
+    (a retry, a repeated call) shows as an amount that went down twice.
+    Empty when it cannot be read: the payment itself is already done."""
+    if model != "account.move" or not ids:
+        return ""
+    try:
+        moves = connection.read(model, ids, ["name", "amount_residual", "currency_id"])
+    except Exception:
+        return ""
+    if not isinstance(moves, list):
+        return ""
+    # In the invoice's own currency, which is not the payment's when the
+    # journal is in another one (USD invoice, EUR bank: "900.00 EUR paid,
+    # 500.0 left" read as EUR left).
+    parts = [
+        f"{move.get('name') or move.get('id')}: {_residual(move)}"
+        for move in moves
+        if isinstance(move, dict)
+    ]
+    return f" Left to pay: {', '.join(parts)}." if parts else ""
+
+
+def _residual(move: Dict[str, Any]) -> str:
+    residual = move.get("amount_residual")
+    cur = move.get("currency_id")
+    if isinstance(residual, (int, float)) and isinstance(cur, (list, tuple)) and len(cur) > 1:
+        return _money(float(residual), str(cur[1]))
+    return str(residual)
 
 
 def _apply_sale_cancel(
@@ -282,7 +402,7 @@ def followup_descriptor(handler: WizardHandler) -> Dict[str, Any]:
         "wizard": handler.res_model,
         "decision_fields": schema.get("properties", {}),
         "hint": (
-            "Re-call method_execute with decision={...} to complete this wizard, "
+            "Call this tool again with decision={...} to complete this wizard, "
             "or use a client that supports MCP elicitation."
         ),
     }

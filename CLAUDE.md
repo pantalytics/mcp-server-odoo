@@ -41,8 +41,14 @@ The SaaS features (multi-tenant, OAuth, admin UI, billing) live in the private
   `access_control.AccessController`, `error_handling.ValidationError`,
   `exceptions.OdooConnectionError`, `performance.PerformanceManager`,
   `detection.detect_odoo`, `version_detect.{detect_api_version, JSON2_MIN_VERSION}`,
-  `xmlrpc_transport.{transport_for_url, DEFAULT_XMLRPC_TIMEOUT}`.
-  Breaking any of these signatures breaks admin.
+  `xmlrpc_transport.{transport_for_url, DEFAULT_XMLRPC_TIMEOUT}`,
+  `connection_protocol.OdooConnectionProtocol`, `tools._common.run_blocking`,
+  `safe_fetch.is_unreachable_host`, `classification.is_odoo_platform_host`,
+  `exceptions.{BLOCKED, OdooExecutionError, OdooTimeoutError}`,
+  `server.STREAMABLE_HTTP_OPTIONS`, and the logger names of
+  `odoo_json2_connection`, `odoo_json2_orm` and `odoo_connection.orm` (admin
+  silences them while it writes a secret). Breaking any of these breaks admin;
+  `tests/test_admin_contract.py` pins the list, change both together.
 - `usage.py` is a no-op `track_event` stub so the public package works
   standalone; the real tracker lives in the admin package.
 
@@ -64,6 +70,10 @@ coordination with the admin repo):
 - `tools.OdooToolHandler._get_user_context` / `._track_usage` — hook methods the
   admin package overrides for per-user connection resolution and usage tracking
 - `tools._current_sub` — contextvar carrying the authenticated subject
+- `transport_owner` — both connection classes answer it with themselves; a
+  wrapper that is new per call (admin's tracking proxy) forwards it to the
+  wrapped connection, so `tools._common.run_blocking` serializes on one lock
+  per real transport. Do not set it on a wrapper with `__slots__`
 - `resources.OdooResourceHandler._get_user_context` — same hook for resources
 
 ## JSON/2 API key points

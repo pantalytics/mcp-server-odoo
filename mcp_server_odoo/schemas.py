@@ -25,6 +25,13 @@ class SearchResult(BaseModel):
     limit: int = Field(description="Maximum records returned per page")
     offset: int = Field(description="Number of records skipped")
     model: str = Field(description="Odoo model name that was searched")
+    has_more: bool = Field(default=False, description="More records match than were returned")
+    next_offset: Optional[int] = Field(
+        default=None, description="The offset that returns the next records"
+    )
+    message: Optional[str] = Field(
+        default=None, description="Why fewer records came back than the limit allows"
+    )
 
 
 # --- Aggregate Records ---
@@ -57,6 +64,9 @@ class ExportResult(BaseModel):
     limit: int = Field(description="Maximum records per page")
     offset: int = Field(description="Number of records skipped")
     has_more: bool = Field(description="True when more records follow; raise offset to read them")
+    message: Optional[str] = Field(
+        default=None, description="Set when the page was cut short, with the offset to go on from"
+    )
 
 
 # --- Get Record ---
@@ -215,7 +225,10 @@ class PostMessageResult(BaseModel):
     message_id: int = Field(description="ID of the created mail.message")
     subtype: Optional[str] = Field(
         default=None,
-        description="Subtype name — e.g. 'Discussions' (mt_comment) or 'Note' (mt_note)",
+        description=(
+            "Odoo's name for the subtype: 'Discussions' (mt_comment) or 'Note' "
+            "(mt_note) on Odoo 14-19, 'Messages' and 'Notes' on Odoo 20"
+        ),
     )
     body_preview: Optional[str] = Field(
         default=None,

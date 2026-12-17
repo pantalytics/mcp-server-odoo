@@ -22,6 +22,28 @@ from ._common import run_blocking
 _MAGIC_FIELDS = {"id", "display_name", "__last_update"}
 
 
+def _fields_knowing(connection: Any, model: str, names: List[str]) -> Optional[dict]:
+    """fields_get for `model`, asked again once when it lacks one of `names`.
+
+    The answer is cached on the connection, and an app installed since (from
+    Odoo, or through this server) can add fields to a model already cached.
+    So a name the cache does not know is checked against a fresh answer before
+    anything is refused. None when the field list cannot be read.
+    """
+    try:
+        known = connection.fields_get(model)
+        if isinstance(known, dict) and any(n not in known for n in names):
+            forget = getattr(connection, "forget_fields", None)
+            if callable(forget):
+                forget(model)
+                known = connection.fields_get(model)
+    except Exception:
+        return None
+    if not isinstance(known, dict) or not known:
+        return None
+    return known
+
+
 def domain_field_names(domain: Any) -> List[str]:
     """The field each domain leaf filters on (first segment of a dotted path)."""
     names: List[str] = []
@@ -47,11 +69,8 @@ def unknown_fields_error(
     wanted = [n for n in dict.fromkeys(names) if n and n not in _MAGIC_FIELDS]
     if not wanted:
         return None
-    try:
-        known = connection.fields_get(model)
-    except Exception:
-        return None
-    if not isinstance(known, dict) or not known:
+    known = _fields_knowing(connection, model, wanted)
+    if known is None:
         return None
     unknown = [n for n in wanted if n not in known]
     if not unknown:
@@ -76,8 +95,55 @@ async def unknown_fields_hint(
     return await run_blocking(connection, unknown_fields_error, connection, model, exc, names)
 
 
+def _link_value_problem(name: str, info: dict, value: Any) -> Optional[str]:
+    """Why Odoo would empty a link field given `value`, or None when it takes it.
+
+    Odoo's many2one turns anything that is not an id (an int), false, or a dict
+    into None, and still answers the write with success. A name, or the
+    [id, "name"] pair that record_get hands out, cleared the field.
+    """
+    kind = info.get("type")
+    target = info.get("relation") or "the linked model"
+    if kind == "many2one":
+        if value is None or value is False or isinstance(value, dict):
+            return None
+        if isinstance(value, int) and not isinstance(value, bool):
+            return None
+        if (
+            isinstance(value, (list, tuple))
+            and value
+            and isinstance(value[0], int)
+            and not isinstance(value[0], bool)
+        ):
+            return (
+                f"Field '{name}' is a link to {target} and takes the record's id "
+                f"({value[0]}), not the [id, name] pair"
+            )
+        return (
+            f"Field '{name}' is a link to {target} and takes the record's id, "
+            f"not {value!r}; find the id with record_search on {target}"
+        )
+    if kind in ("one2many", "many2many"):
+        if value is None or value is False:
+            return None
+        if isinstance(value, (list, tuple)) and all(
+            (isinstance(item, int) and not isinstance(item, bool))
+            or (isinstance(item, (list, tuple)) and item and isinstance(item[0], int))
+            for item in value
+        ):
+            return None
+        return (
+            f"Field '{name}' links to several {target} records and takes a list of their "
+            f"ids, or of Odoo's commands such as [6, 0, [ids]], not {value!r}"
+        )
+    return None
+
+
 def ignored_values_error(
-    connection: Any, model: str, names: Iterable[str]
+    connection: Any,
+    model: str,
+    names: Iterable[str],
+    values: Optional[List[dict]] = None,
 ) -> Optional[ValidationError]:
     """A ValidationError for values Odoo would not save on a create or write, or None.
 
@@ -85,18 +151,17 @@ def ignored_values_error(
     read-only (`readonly` and not `store` in fields_get: no inverse to write
     through), and older Odoo does the same for an unknown field name. The
     caller would read the success as saved, so this refuses before the write.
-    It reads the same cached fields_get, and passes when it cannot be read.
+    A link field given a name or an [id, name] pair is emptied the same way,
+    so `values` (the dicts themselves) are checked for that too. It reads the
+    same cached fields_get, and passes when it cannot be read.
     """
     if connection is None:
         return None
     wanted = [n for n in dict.fromkeys(names) if isinstance(n, str) and n]
     if not wanted:
         return None
-    try:
-        known = connection.fields_get(model)
-    except Exception:
-        return None
-    if not isinstance(known, dict) or not known:
+    known = _fields_knowing(connection, model, wanted)
+    if known is None:
         return None
     problems = []
     for name in wanted:
@@ -109,10 +174,18 @@ def ignored_values_error(
             problems.append(
                 f"Field '{name}' is computed and read-only on {model}; the value would not be saved"
             )
+    for vals in values or []:
+        if not isinstance(vals, dict):
+            continue
+        for name, value in vals.items():
+            info = known.get(name)
+            problem = _link_value_problem(name, info, value) if isinstance(info, dict) else None
+            if problem and problem not in problems:
+                problems.append(problem)
     if not problems:
         return None
     return ValidationError(
-        "; ".join(problems) + ". Nothing was written. Leave these fields out, "
+        "; ".join(problems) + ". Nothing was written. Fix these values or leave the fields out, "
         f"or call method_execute with model='{model}', method='fields_get', "
         "kwargs={'attributes': ['string', 'type', 'readonly', 'store']} to see the fields."
     )
@@ -123,6 +196,8 @@ async def refuse_ignored_values(connection: Any, model: str, vals_list: List[dic
     names = [name for vals in vals_list if isinstance(vals, dict) for name in vals]
     if connection is None or not names:
         return
-    error = await run_blocking(connection, ignored_values_error, connection, model, names)
+    error = await run_blocking(
+        connection, ignored_values_error, connection, model, names, vals_list
+    )
     if error is not None:
         raise error

@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional, Union
 
 from mcp.server.mcpserver import Context
 from mcp.types import InputRequiredResult, ToolAnnotations
+from pydantic import ValidationError as PydanticValidationError
 
 from ..access_control import AccessControlError
 from ..error_handling import ValidationError
@@ -390,6 +391,14 @@ class MethodsToolsMixin:
                 )
             try:
                 data = handler.schema(**decision).model_dump()
+            except PydanticValidationError as e:
+                problems = "; ".join(
+                    f"{'.'.join(str(part) for part in err['loc'])}: {err['msg']}"
+                    for err in e.errors()
+                )
+                raise ValidationError(
+                    f"Invalid decision for {handler.res_model}: {problems}. Nothing was changed."
+                ) from None
             except Exception as e:
                 raise ValidationError(f"Invalid decision for {handler.res_model}: {e}") from e
 

@@ -30,6 +30,7 @@ from ._common import (
     validate_access,
 )
 from .field_hints import domain_field_names, unknown_fields_hint
+from .query import SEARCH_ANSWER_BUDGET
 
 
 def rows_to_csv(header: List[str], rows: List[List[Any]]) -> str:
@@ -111,7 +112,8 @@ class ExportToolsMixin:
                 YYYY-MM-DD, datetimes in UTC. A one2many subfield path (e.g.
                 'order_line/product_id') adds one row per line, so the csv can
                 hold more rows than `records`. `has_more` tells you whether to
-                page on.
+                page on; a page too large to read is cut short and `message`
+                says the offset to go on from.
             """
             result = await self._handle_export_tool(
                 model, fields, domain, order, limit, offset, connection
@@ -177,8 +179,14 @@ class ExportToolsMixin:
                 )
                 has_more = len(record_ids) > limit
                 record_ids = record_ids[:limit]
-                rows: List[List[Any]] = []
-                if record_ids:
+                text = rows_to_csv(fields, [])
+                cut = False
+                # The same budget as record_search: a page a client drops from
+                # context is lost even with an offset. Cut in records (a one2many
+                # path makes several rows per record), so the offset stays right.
+                attempts = 0
+                while record_ids:
+                    attempts += 1
                     exported = await run_blocking(
                         connection,
                         connection.call_method,
@@ -187,16 +195,27 @@ class ExportToolsMixin:
                         ids=record_ids,
                         fields_to_export=paths,
                     )
-                    rows = exported["datas"]
+                    text = rows_to_csv(fields, exported["datas"])
+                    if len(text) <= SEARCH_ANSWER_BUDGET or len(record_ids) == 1 or attempts == 4:
+                        break
+                    keep = max(1, int(len(record_ids) * SEARCH_ANSWER_BUDGET / len(text) * 0.9))
+                    record_ids = record_ids[:keep]
+                    cut = has_more = True
 
-                return {
+                result: Dict[str, Any] = {
                     "model": model,
-                    "csv": rows_to_csv(fields, rows),
+                    "csv": text,
                     "records": len(record_ids),
                     "limit": limit,
                     "offset": offset,
                     "has_more": has_more,
                 }
+                if cut:
+                    result["message"] = (
+                        f"Cut at {len(record_ids)} records to keep the answer readable. "
+                        f"Ask for fewer columns, or call again with offset={offset + len(record_ids)}."
+                    )
+                return result
 
         except ValidationError:
             raise

@@ -61,3 +61,47 @@ class OdooExecutionError(OdooConnectionError):
 # ``error_type`` of an OdooExecutionError for a request that a firewall or
 # proxy in front of Odoo refused (an opaque 403); Odoo itself never saw it.
 BLOCKED = "Blocked"
+
+
+# What a transport error says about why Odoo did not answer, in words. The
+# raw text ("Failed to perform, curl: (7) Failed to connect to 127.0.0.1 port
+# 8269 after 0 ms: Couldn't connect to server. See https://curl.se/...", or
+# "[Errno 111] Connection refused") stays in the log.
+_UNREACHABLE_REASONS = (
+    (
+        ("resolve", "name or service not known", "getaddrinfo", "nodename"),
+        "its address was not found",
+    ),
+    (
+        ("refused", "couldn't connect", "failed to connect", "could not connect"),
+        "the connection was refused",
+    ),
+    (
+        (
+            "reset",
+            "empty reply",
+            "remote end closed",
+            "connection aborted",
+            "broken pipe",
+            "recv failure",
+        ),
+        "the connection was dropped",
+    ),
+)
+
+UNREACHABLE_PREFIX = "Connection failed: "
+"""Admin's ``TRANSPORT_MARKERS`` key on this prefix (a transport failure, not
+a refused login); ``tools._common.odoo_error_as_validation`` drops it."""
+
+
+def odoo_unreachable(url: str, cause: object) -> OdooConnectionError | None:
+    """One sentence for an Odoo that did not answer, or None when the cause
+    is not one of the known ones (the caller keeps its own message)."""
+    text = str(cause).lower()
+    for markers, reason in _UNREACHABLE_REASONS:
+        if any(marker in text for marker in markers):
+            return OdooConnectionError(
+                f"{UNREACHABLE_PREFIX}Odoo at {url} did not answer ({reason}); "
+                "it may be stopped or restarting."
+            )
+    return None

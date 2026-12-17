@@ -17,14 +17,12 @@ from mcp_server_odoo.error_handling import (
 from mcp_server_odoo.odoo_connection import OdooConnection, OdooConnectionError
 from mcp_server_odoo.resources import OdooResourceHandler, register_resources
 
+from .conftest import live_connection
+
 
 def _create_connection(config):
-    """Create the appropriate connection based on api_version."""
-    if config.api_version == "json2":
-        from mcp_server_odoo.odoo_json2_connection import OdooJSON2Connection
-
-        return OdooJSON2Connection(config)
-    return OdooConnection(config)
+    """Create the connection the server would pick for this Odoo."""
+    return live_connection(config)
 
 
 @pytest.fixture
