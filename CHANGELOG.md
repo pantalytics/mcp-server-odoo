@@ -9,6 +9,22 @@ This is the public, source-available MCP server. Hosted-service features (billin
 management UI, admin dashboard, deploy infrastructure) live in the proprietary
 `odoo-mcp-pro-admin` package and are not tracked here.
 
+## [4.6.0] - 2026-12-17
+
+### Added
+- `file_get`: hand the user a file stored in Odoo (an `ir.attachment`, or a
+  binary/image field) without its bytes passing through the model (#238).
+  It speaks MCP's files extension (`io.modelcontextprotocol/files`,
+  2026-07-28): a client that declares `download` gets a download target
+  (name, type, size, SHA-256, URL) and fetches the file itself. Other clients
+  get the link as text. The server keeps the file in memory for an hour
+  behind an unguessable `/downloads/<token>` URL (200, or 206 for a `Range`).
+  Needs `ODOO_MCP_PUBLIC_URL` in HTTP mode; without it, and on stdio, the
+  answer is the file's address in Odoo. Rendering a report that was never
+  generated is not covered: Odoo has no public RPC method for it.
+- The server advertises the files extension (download only) in its
+  capabilities.
+
 ## [4.5.0] - 2026-12-17
 
 Admin pins commit 3abba07 (#233) today, which is after 4.4.1; the next tag

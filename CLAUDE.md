@@ -45,7 +45,7 @@ The SaaS features (multi-tenant, OAuth, admin UI, billing) live in the private
   `connection_protocol.OdooConnectionProtocol`, `tools._common.run_blocking`,
   `safe_fetch.is_unreachable_host`, `classification.is_odoo_platform_host`,
   `exceptions.{BLOCKED, OdooExecutionError, OdooTimeoutError}`,
-  `server.STREAMABLE_HTTP_OPTIONS`, and the logger names of
+  `server.STREAMABLE_HTTP_OPTIONS`, `downloads.{DownloadStore, download_route}`, and the logger names of
   `odoo_json2_connection`, `odoo_json2_orm` and `odoo_connection.orm` (admin
   silences them while it writes a secret). Breaking any of these breaks admin;
   `tests/test_admin_contract.py` pins the list, change both together.
@@ -70,6 +70,10 @@ coordination with the admin repo):
 - `tools.OdooToolHandler._get_user_context` / `._track_usage` — hook methods the
   admin package overrides for per-user connection resolution and usage tracking
 - `tools._current_sub` — contextvar carrying the authenticated subject
+- `tools.OdooToolHandler.downloads` — the `DownloadStore` behind `file_get`'s
+  links. Whoever serves HTTP sets it and mounts `downloads.download_route(store)`
+  (standalone: `run_http` when `ODOO_MCP_PUBLIC_URL` is set). Unset, `file_get`
+  answers with the file's address in Odoo
 - `transport_owner` — both connection classes answer it with themselves; a
   wrapper that is new per call (admin's tracking proxy) forwards it to the
   wrapped connection, so `tools._common.run_blocking` serializes on one lock
@@ -124,9 +128,10 @@ collection time).
 | File | Role |
 |------|------|
 | `server.py` | Factory pattern, `MCPServer` setup, stdio/HTTP runners |
-| `tools/` | MCP tools as mixins on `OdooToolHandler` (crud, query, aggregate, export, bulk, binary, messaging, introspection, methods); `apps.py` + `payment_register.html` are the one MCP App, `input_required.py` the 2026-07-28 form round trip |
+| `tools/` | MCP tools as mixins on `OdooToolHandler` (crud, query, aggregate, export, bulk, binary, files, messaging, introspection, methods); `apps.py` + `payment_register.html` are the one MCP App, `input_required.py` the 2026-07-28 form round trip |
 | `resources/` | MCP resources (URI-based): handler, retrieval, formatting |
 | `schemas.py` | Pydantic result models |
+| `downloads.py` | Files extension: the in-memory download store behind `file_get` and its `/downloads/{token}` route |
 | `odoo_json2_connection.py` | JSON/2 client (httpx, Odoo 19+); ORM mixin in `odoo_json2_orm.py` |
 | `odoo_connection/` | XML-RPC client (stdlib, Odoo 14-18): core, auth, orm |
 | `connection_protocol.py` | Protocol class for connection interface |

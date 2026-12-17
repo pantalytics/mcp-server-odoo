@@ -41,6 +41,9 @@ class OdooConfig:
     transport: Literal["stdio", "streamable-http"] = "stdio"
     host: str = "localhost"
     port: int = 8000
+    # Address clients reach the HTTP server at, for file_get's download links.
+    # Unset: file_get points to the file in Odoo instead (stdio has no links).
+    public_url: Optional[str] = None
 
     # API version: set by auto-detection after connecting (json2 for Odoo 19+, xmlrpc for 14-18)
     api_version: Literal["auto", "xmlrpc", "json2"] = "auto"
@@ -70,6 +73,9 @@ class OdooConfig:
                 "Authentication required: provide either ODOO_API_KEY or "
                 "both ODOO_USER and ODOO_PASSWORD"
             )
+
+        if self.public_url and not self.public_url.startswith(("http://", "https://")):
+            raise ValueError("ODOO_MCP_PUBLIC_URL must start with http:// or https://")
 
         # Validate numeric fields
         if self.default_limit <= 0:
@@ -197,6 +203,7 @@ def load_config(env_file: Optional[Path] = None) -> OdooConfig:
         transport=os.getenv("ODOO_MCP_TRANSPORT", "stdio").strip(),
         host=os.getenv("ODOO_MCP_HOST", "localhost").strip(),
         port=get_int_env("ODOO_MCP_PORT", 8000),
+        public_url=os.getenv("ODOO_MCP_PUBLIC_URL", "").strip() or None,
     )
 
     return config

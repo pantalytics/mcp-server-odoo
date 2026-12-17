@@ -24,6 +24,8 @@ ADMIN_IMPORTS = [
     ("mcp_server_odoo.error_handling", "ValidationError"),
     ("mcp_server_odoo.error_handling", "as_tool_error"),
     ("mcp_server_odoo.error_handling", "as_resource_error"),
+    ("mcp_server_odoo.downloads", "DownloadStore"),
+    ("mcp_server_odoo.downloads", "download_route"),
     ("mcp_server_odoo.exceptions", "BLOCKED"),
     ("mcp_server_odoo.exceptions", "OdooConnectionError"),
     ("mcp_server_odoo.exceptions", "OdooExecutionError"),
