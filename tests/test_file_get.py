@@ -29,7 +29,13 @@ DECLARED = SimpleNamespace(
 )
 
 
-def _connection(attachments=None, records=None, fields=None, field_attachments=None):
+ATTACHMENT_FIELDS = {"datas": {"type": "binary"}, "raw": {"type": "binary"}}
+ODOO_20_FIELDS = {"raw": {"type": "binary"}}
+
+
+def _connection(
+    attachments=None, records=None, fields=None, field_attachments=None, attachment_fields=None
+):
     attachments = attachments or {}
     field_attachments = field_attachments or {}
     records = records or {}
@@ -54,7 +60,9 @@ def _connection(attachments=None, records=None, fields=None, field_attachments=N
 
     conn.read.side_effect = read
     conn.search.side_effect = search
-    conn.fields_get.side_effect = lambda model: fields or {}
+    conn.fields_get.side_effect = lambda model: (
+        (attachment_fields or ATTACHMENT_FIELDS) if model == "ir.attachment" else fields or {}
+    )
     return conn
 
 
@@ -336,3 +344,40 @@ async def test_the_shared_slot_is_free_during_the_checks(monkeypatch):
 
     assert seen[0][1] == full  # the metadata read
     assert seen[-1] == (("datas",), full - 1)  # only the bytes hold the slot
+
+
+@pytest.mark.asyncio
+async def test_on_odoo_20_the_bytes_come_from_raw_as_an_object():
+    """saas-19.3 and Odoo 20 dropped `datas`; a binary reads as {content, size}."""
+    row = _attachment()
+    row["raw"] = {"content": row.pop("datas"), "size": len(PDF)}
+    conn = _connection({7: row}, attachment_fields=ODOO_20_FIELDS)
+    handler, _ = _handler(conn)
+
+    result = await handler._handle_file_get_tool(7, None, None, None, ctx=DECLARED)
+
+    target = result.meta[FILES_EXTENSION]["downloads"][0]
+    assert handler.downloads.get(target["url"].rsplit("/", 1)[1]).data == PDF
+    assert ("ir.attachment", ("raw",)) in conn.reads
+    assert all("datas" not in fields for _, fields in conn.reads)
+
+
+@pytest.mark.asyncio
+async def test_on_odoo_20_an_image_field_reads_as_an_object():
+    conn = _connection(
+        records={
+            3: {
+                "display_name": "Chair",
+                "image_1920": {"content": base64.b64encode(PNG).decode(), "size": len(PNG)},
+            }
+        },
+        fields={"image_1920": {"type": "image"}},
+        attachment_fields=ODOO_20_FIELDS,
+    )
+    handler, _ = _handler(conn)
+
+    result = await handler._handle_file_get_tool(
+        None, "product.template", 3, "image_1920", ctx=DECLARED
+    )
+
+    assert result.meta[FILES_EXTENSION]["downloads"][0]["mimeType"] == "image/png"

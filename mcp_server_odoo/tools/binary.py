@@ -74,9 +74,9 @@ class BinaryToolsMixin:
             fields are computed from image_1920 and auto-resize. If you pass
             'avatar_1920' this tool auto-redirects to 'image_1920' and warns.
 
-            For attaching PDFs/documents to a specific record (e.g. a bonnetje
-            on a sale.order), use record_create on ir.attachment with
-            {name, datas, res_model, res_id} instead.
+            For a file the user gave you in the chat, use file_upload: it
+            puts the file on a record (or into a binary field) without a URL
+            and without the bytes passing through you.
 
             Args:
                 model: Odoo model name (e.g. 'res.partner', 'product.template')

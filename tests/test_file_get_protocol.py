@@ -41,6 +41,7 @@ def _connection():
         return [dict(ATTACHMENT, id=9)]
 
     conn.read.side_effect = read
+    conn.fields_get.return_value = {"datas": {"type": "binary"}}
     return conn
 
 

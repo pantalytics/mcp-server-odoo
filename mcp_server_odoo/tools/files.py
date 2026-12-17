@@ -95,7 +95,27 @@ def _check_size(size: int) -> None:
         )
 
 
+async def attachment_content_field(connection: Any) -> str:
+    """The field that holds an ir.attachment's bytes on this Odoo.
+
+    ``datas`` (base64) up to 19.0 and saas-19.2; Odoo saas-19.3, 20 and later
+    removed it and keep only ``raw``. Both take a base64 string over RPC.
+    Asked of the Odoo itself rather than guessed from the version, since
+    Odoo Online runs saas versions the version number does not order.
+    """
+    fields_info = await run_blocking(connection, connection.fields_get, "ir.attachment")
+    if isinstance(fields_info, dict) and "datas" in fields_info:
+        return "datas"
+    if isinstance(fields_info, dict) and "raw" in fields_info:
+        return "raw"
+    raise ValidationError("This Odoo's ir.attachment has neither `datas` nor `raw`")
+
+
 def _decode(datas: Any) -> bytes:
+    """A binary field as read over RPC: base64 text up to 19.0, and from
+    saas-19.3 and Odoo 20 a ``{"content": <base64>, "size", "filename"}``."""
+    if isinstance(datas, dict):
+        datas = datas.get("content")
     if not datas:
         raise ValidationError("The file is empty: Odoo holds no content for it")
     try:
@@ -134,7 +154,7 @@ class FileToolsMixin:
             Use this for: an invoice or quotation PDF that is already attached
             to the record, a supplier's document, a photo, a product image, a
             company logo. The file goes to the user's client as a download;
-            its bytes do not pass through you. Do NOT read `datas` with
+            its bytes do not pass through you. Do NOT read `datas` or `raw` with
             record_get or record_search to get a file; use this tool.
 
             Pass either `attachment_id` (an ir.attachment id; find one with
@@ -208,10 +228,11 @@ class FileToolsMixin:
                 odoo_url = f"{base_url}/web/content/{model}/{record_id}/{field_name}?download=true"
             async with _BINARY_UPLOAD_SEMAPHORE:
                 if attachment_id is not None:
+                    content = await attachment_content_field(connection)
                     rows = await run_blocking(
-                        connection, connection.read, "ir.attachment", [attachment_id], ["datas"]
+                        connection, connection.read, "ir.attachment", [attachment_id], [content]
                     )
-                    data = _decode(rows[0].get("datas") if rows else None)
+                    data = _decode(rows[0].get(content) if rows else None)
                 else:
                     data = await self._read_field_bytes(connection, model, record_id, field_name)
                 mime_type = mime_type or sniff_mime_type(data)

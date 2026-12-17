@@ -151,8 +151,8 @@ User preference at `res.users.notification_type` decides inbox vs email.
 | Field | Notes |
 |---|---|
 | `name` | Filename |
-| `datas` | Base64-encoded content |
-| `raw` | Binary content (alternative to `datas`) |
+| `datas` | Base64-encoded content. Gone in saas-19.3, Odoo 20 and later |
+| `raw` | Binary content; the only content field from saas-19.3 and Odoo 20. Read over RPC as `{content: <base64>, size}` there |
 | `mimetype` | Auto-detected if omitted |
 | `res_model`, `res_id` | Owning record (set so attachment appears in the record's Documents tab) |
 | `public` | If True, accessible without auth via URL |
