@@ -50,6 +50,10 @@ MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_PENDING_BYTES = 256 * 1024 * 1024
 """All announced files waiting at once. Past it a new upload is refused."""
 
+MAX_PENDING_PER_OWNER = 2 * 25 * 1024 * 1024
+"""What one person may have announced and not yet used. Keeps one agent that
+asks and never uploads from filling the server's room for everybody."""
+
 FILE_ARGUMENT_SCHEMA: Dict[str, Any] = {
     "type": "object",
     "description": "A file the user gave you. Pass the file object the client gives you; "
@@ -124,6 +128,7 @@ class UploadStore:
         *,
         ttl_seconds: int = UPLOAD_TTL_SECONDS,
         max_pending_bytes: int = MAX_PENDING_BYTES,
+        max_pending_per_owner: int = MAX_PENDING_PER_OWNER,
         clock: Callable[[], float] = time.time,
     ):
         if not public_url or not public_url.startswith(("https://", "http://")):
@@ -131,6 +136,7 @@ class UploadStore:
         self.public_url = public_url.rstrip("/")
         self.ttl_seconds = ttl_seconds
         self.max_pending_bytes = max_pending_bytes
+        self.max_pending_per_owner = max_pending_per_owner
         self._clock = clock
         self._states: Dict[str, _State] = {}
         self._targets: Dict[str, _Expected] = {}
@@ -148,6 +154,15 @@ class UploadStore:
             for f in files
         ]
         state = _State(owner, call, expected, self._clock() + self.ttl_seconds)
+        # Asking again for the same call replaces the earlier ask: a retry
+        # loop holds one reservation, not one per attempt.
+        for state_id in [k for k, v in self._states.items() if (v.owner, v.call) == (owner, call)]:
+            self._drop(state_id)
+        mine = sum(s.pending for s in self._states.values() if s.owner == owner)
+        if mine + state.pending > self.max_pending_per_owner:
+            raise UploadRefused(
+                "You have too many uploads waiting; finish or wait for them before a new one"
+            )
         held = sum(s.pending for s in self._states.values() if not s.used)
         if held + state.pending > self.max_pending_bytes:
             raise UploadRefused("The server is taking in too many files right now; try again")

@@ -24,6 +24,8 @@ URL; there is no path where the model carries the bytes.
 from __future__ import annotations
 
 import base64
+import re
+import shlex
 from typing import Annotated, Any, Dict, Optional, Union
 
 from mcp.server.mcpserver import Context
@@ -31,6 +33,7 @@ from mcp.types import CallToolResult, InputRequiredResult, TextContent, ToolAnno
 from pydantic import WithJsonSchema
 
 from ..access_control import AccessControlError
+from ..downloads import sha256_digest
 from ..error_handling import ValidationError
 from ..error_sanitizer import ErrorSanitizer
 from ..odoo_connection import OdooConnectionError
@@ -53,7 +56,41 @@ from ._common import (
 )
 from .files import _safe_name, attachment_content_field
 
+_MIME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*$")
+"""type/subtype, nothing else: it becomes an HTTP header and part of a command."""
+
 FileArgument = Annotated[Dict[str, Any], WithJsonSchema(FILE_ARGUMENT_SCHEMA)]
+
+
+def upload_link(state_id: str, target: Dict[str, Any], file: Dict[str, Any]) -> CallToolResult:
+    """The upload target as text, for a client without the files extension."""
+    mime = target["headers"]["Content-Type"]
+    # Nothing from the file's description goes into the command unquoted: a
+    # name can come from an email, and the agent runs this in a shell.
+    curl = (
+        f"curl -sS --fail -X PUT --data-binary @PATH_TO_FILE "
+        f"-H {shlex.quote('Content-Type: ' + mime)} {shlex.quote(target['url'])}"
+    )
+    message = (
+        f"Nothing is written yet. Upload the file's bytes ({file['size']} bytes exactly) "
+        f"to this link, which works for an hour and takes one upload. Put the file's "
+        f"local path, shell-quoted, in place of PATH_TO_FILE:\n{curl}\n"
+        f"Then call file_upload again with the same arguments and "
+        f'upload_id="{state_id}". Do not paste the file\'s content anywhere. If you '
+        f"cannot run a command, ask the user for a public URL and use binary_field_set."
+    )
+    return CallToolResult(
+        content=[TextContent(type="text", text=message)],
+        structured_content={
+            "status": "upload_needed",
+            "upload_url": target["url"],
+            "upload_method": "PUT",
+            "content_type": mime,
+            "upload_id": state_id,
+            "curl": curl,
+            "message": message,
+        },
+    )
 
 
 class UploadToolsMixin:
@@ -78,6 +115,7 @@ class UploadToolsMixin:
             record_id: int,
             file: FileArgument,
             field_name: Optional[str] = None,
+            upload_id: Optional[str] = None,
             connection: Optional[str] = None,
             ctx: Optional[Context] = None,  # injected by the SDK, never by the model
         ) -> Union[CallToolResult, InputRequiredResult]:
@@ -95,8 +133,14 @@ class UploadToolsMixin:
             `field_name` it is written into that Binary/Image field and
             replaces what was there (e.g. product.template image_1920).
 
-            If your client cannot upload files, this tool says so: then ask
-            the user for a public URL and use binary_field_set.
+            A file on disk (you have a shell, the client gives you no file
+            object): describe it yourself, {"id": "f1", "name": "bon.pdf",
+            "mimeType": "application/pdf", "size": <bytes>}, plus
+            {"digest": {"algorithm": "sha-256", "value": <base64url, no
+            padding>}} if you can. The answer is an upload link and an
+            `upload_id`: PUT the file there with the curl command it gives,
+            then call this tool again with the same arguments and `upload_id`.
+            The bytes never pass through you.
 
             Args:
                 model: Odoo model of the record, e.g. 'sale.order'.
@@ -104,18 +148,23 @@ class UploadToolsMixin:
                 file: The file to upload, as your client provides it.
                 field_name: Optional. A Binary or Image field to write instead
                     of adding an attachment.
+                upload_id: Only on the second call after an upload link: the
+                    `upload_id` the first call gave you.
                 connection: Optional. Target a specific Odoo connection by the
                     id from server_info_get's `connections` list. Hosted
                     multi-tenant only; ignored when self-hosting.
 
             Returns:
-                The attachment's id (or the field written), the file's name and
-                size, and the record's URL.
+                The attachment's id (or the field written), the file's name,
+                size and SHA-256, and the record's URL.
             """
             result = await self._handle_file_upload_tool(
-                model, record_id, file, field_name, connection, ctx
+                model, record_id, file, field_name, connection, ctx, upload_id=upload_id
             )
-            if isinstance(result, CallToolResult):
+            asked = isinstance(result, CallToolResult) and (
+                (result.structured_content or {}).get("status") == "upload_needed"
+            )
+            if isinstance(result, CallToolResult) and not asked:
                 self._track_usage(_current_sub.get(), "file_upload")  # type: ignore[attr-defined]
             return result
 
@@ -127,18 +176,27 @@ class UploadToolsMixin:
         field_name: Optional[str],
         connection_selector: Optional[str] = None,
         ctx: Any = None,
+        *,
+        upload_id: Optional[str] = None,
     ) -> Union[CallToolResult, InputRequiredResult]:
-        """Ask for the bytes on the first call, write them on the second."""
+        """Ask for the bytes on the first call, write them on the second.
+
+        A client with the files extension carries the state itself
+        (``requestState``). Any other client gets the upload target as a link
+        and an ``upload_id`` it passes back, the same state by another road.
+        """
         size = file.get("size") if isinstance(file, dict) else None
         if not isinstance(size, int) or not file.get("id"):
             raise ValidationError("`file` must be the file object your client gives you")
         if size <= 0:
             raise ValidationError("The file is empty")
+        if not _MIME_RE.match(str(file.get("mimeType") or "")):
+            raise ValidationError("`file.mimeType` must be a MIME type such as application/pdf")
         if size > MAX_UPLOAD_BYTES:
             raise ValidationError(
                 f"The file is {size} bytes; the most this tool takes is {MAX_UPLOAD_BYTES} bytes"
             )
-        state = getattr(ctx, "request_state", None) if ctx is not None else None
+        state = (getattr(ctx, "request_state", None) if ctx is not None else None) or upload_id
         try:
             connection, access_controller, sub = await self._get_user_context(  # type: ignore[attr-defined]
                 connection_selector, writes=True
@@ -154,17 +212,19 @@ class UploadToolsMixin:
                 },
             )
             if state is None:
-                if self.uploads is None or not client_accepts_uploads(ctx):
+                if self.uploads is None:
                     raise ValidationError(
-                        "This client cannot upload a file to the server. Ask the user for a "
-                        "public URL to the file and use binary_field_set, or to attach it in "
-                        "Odoo itself."
+                        "This server takes no uploads (it has no public address). Ask the "
+                        "user for a public URL to the file and use binary_field_set, or to "
+                        "attach it in Odoo itself."
                     )
                 await self._check_target(
                     connection, access_controller, model, record_id, field_name
                 )
                 state_id, targets = self.uploads.ask(sub, call, [file])
-                return InputRequiredResult(request_state=state_id, meta=upload_meta(targets))
+                if client_accepts_uploads(ctx):
+                    return InputRequiredResult(request_state=state_id, meta=upload_meta(targets))
+                return upload_link(state_id, targets[0], file)
             if self.uploads is None:
                 raise ValidationError("This server takes no uploads")
             data = self.uploads.take(state, sub, call)[str(file["id"])]
@@ -232,7 +292,10 @@ class UploadToolsMixin:
         record_url = f"{base_url}/web#id={record_id}&model={model}&view_type=form"
         if field_name:
             await run_blocking(connection, connection.write, model, [record_id], {field_name: b64})
-            message = f"Wrote {name} ({len(data)} bytes) to {model}({record_id}).{field_name}."
+            message = (
+                f"Wrote {name} ({len(data)} bytes, SHA-256 {sha256_digest(data)}) "
+                f"to {model}({record_id}).{field_name}."
+            )
             structured: Dict[str, Any] = {"field": field_name}
         else:
             content = await attachment_content_field(connection)
@@ -240,7 +303,10 @@ class UploadToolsMixin:
             if file.get("mimeType"):
                 vals["mimetype"] = file["mimeType"]
             attachment_id = await run_blocking(connection, connection.create, "ir.attachment", vals)
-            message = f"Attached {name} ({len(data)} bytes) to {model}({record_id})."
+            message = (
+                f"Attached {name} ({len(data)} bytes, SHA-256 {sha256_digest(data)}) "
+                f"to {model}({record_id})."
+            )
             structured = {"attachment_id": attachment_id}
         del b64
         structured.update(
@@ -249,6 +315,7 @@ class UploadToolsMixin:
                 "record_id": record_id,
                 "name": name,
                 "size_bytes": len(data),
+                "sha256": sha256_digest(data),
                 "url": record_url,
                 "message": message,
             }
