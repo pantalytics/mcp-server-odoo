@@ -9,7 +9,7 @@ This is the public, source-available MCP server. Hosted-service features (billin
 management UI, admin dashboard, deploy infrastructure) live in the proprietary
 `odoo-mcp-pro-admin` package and are not tracked here.
 
-## [Unreleased]
+## [4.7.0] - 2026-12-17
 
 ### Added
 - `file_upload`: put a file the user gave the chat into Odoo, as an
