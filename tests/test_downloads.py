@@ -209,3 +209,17 @@ def test_the_access_log_never_holds_a_working_link(caplog):
 
     assert token not in caplog.text
     assert "/downloads/<token>" in caplog.text
+
+
+def test_a_link_serves_its_file_a_limited_number_of_times():
+    from mcp_server_odoo.downloads import MAX_DOWNLOAD_GETS
+
+    store = DownloadStore("https://mcp.example.com")
+    download = store.put(PDF, "a.pdf", "application/pdf")
+    client = _client(store)
+    path = f"/downloads/{download.token}"
+
+    for _ in range(MAX_DOWNLOAD_GETS):
+        assert client.get(path).status_code == 200
+    assert client.head(path).status_code == 200  # a HEAD costs nothing
+    assert client.get(path).status_code == 410

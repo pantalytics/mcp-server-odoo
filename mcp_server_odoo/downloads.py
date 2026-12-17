@@ -54,6 +54,10 @@ DOWNLOAD_TTL_SECONDS = 3600
 MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024
 """Largest single file a tool may hand out; the same cap as binary_field_set."""
 
+MAX_DOWNLOAD_GETS = 10
+"""How often one link serves the file. Enough for a client and a retry or
+two; too few to turn a link into a way of handing a file to the world."""
+
 MAX_STORE_BYTES = 256 * 1024 * 1024
 """All files held at once. Past it the oldest go first, links and all."""
 
@@ -134,6 +138,7 @@ class DownloadStore:
         self.max_bytes = max_bytes
         self._clock = clock
         self._files: "OrderedDict[str, Download]" = OrderedDict()
+        self._gets: Dict[str, int] = {}
         self._held = 0
 
     def put(self, data: bytes, name: str, mime_type: str) -> Download:
@@ -165,6 +170,14 @@ class DownloadStore:
         self._expire()
         return self._files.get(token)
 
+    def count_get(self, token: str) -> bool:
+        """Count one GET of ``token``; False once it has served MAX_DOWNLOAD_GETS."""
+        served = self._gets.get(token, 0)
+        if served >= MAX_DOWNLOAD_GETS:
+            return False
+        self._gets[token] = served + 1
+        return True
+
     def _expire(self) -> None:
         now = self._clock()
         for token in [t for t, d in self._files.items() if d.expires_at <= now]:
@@ -172,6 +185,7 @@ class DownloadStore:
 
     def _drop(self, token: str) -> None:
         download = self._files.pop(token)
+        self._gets.pop(token, None)
         self._held -= download.size
 
 
@@ -213,6 +227,8 @@ def download_route(store: DownloadStore) -> Route:
         download = store.get(request.path_params["token"])
         if download is None:
             return Response("This download link has expired or does not exist.", 404)
+        if request.method == "GET" and not store.count_get(download.token):
+            return Response("This download link has been used up; ask for a new one.", 410)
         headers = {
             "Content-Disposition": _content_disposition(download.name),
             "ETag": f'"{download.digest}"',

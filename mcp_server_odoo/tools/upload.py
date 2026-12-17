@@ -54,7 +54,7 @@ from ._common import (
     run_blocking,
     validate_access,
 )
-from .files import _safe_name, attachment_content_field
+from .files import _safe_name, attachment_content_field, sniff_mime_type
 
 _MIME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*$")
 """type/subtype, nothing else: it becomes an HTTP header and part of a command."""
@@ -93,6 +93,43 @@ def upload_link(state_id: str, target: Dict[str, Any], file: Dict[str, Any]) -> 
     )
 
 
+def _check_file(file: Dict[str, Any]) -> None:
+    """A file description the model or client sent: refuse what cannot be one."""
+    size = file.get("size") if isinstance(file, dict) else None
+    if not isinstance(size, int) or not file.get("id"):
+        raise ValidationError(
+            "`file` must be the file object your client gives you; leave it out to get a "
+            "page link the user drops the file on"
+        )
+    if size <= 0:
+        raise ValidationError("The file is empty")
+    if not _MIME_RE.match(str(file.get("mimeType") or "")):
+        raise ValidationError("`file.mimeType` must be a MIME type such as application/pdf")
+    if size > MAX_UPLOAD_BYTES:
+        raise ValidationError(
+            f"The file is {size} bytes; the most this tool takes is {MAX_UPLOAD_BYTES} bytes"
+        )
+
+
+def upload_page_link(state_id: str, page: str) -> CallToolResult:
+    """A page the user opens to drop the file on, for a chat that cannot pass one."""
+    message = (
+        f"Nothing is written yet. Give the user this link and ask them to drop the file "
+        f"there (it works for an hour, for one file): {page}\n"
+        f"When they say it is done, call file_upload again with the same arguments and "
+        f'upload_id="{state_id}".'
+    )
+    return CallToolResult(
+        content=[TextContent(type="text", text=message)],
+        structured_content={
+            "status": "upload_needed",
+            "upload_page": page,
+            "upload_id": state_id,
+            "message": message,
+        },
+    )
+
+
 class UploadToolsMixin:
     """``file_upload``. ``uploads`` is set by whoever serves the upload route."""
 
@@ -113,7 +150,7 @@ class UploadToolsMixin:
         async def file_upload(
             model: str,
             record_id: int,
-            file: FileArgument,
+            file: Optional[FileArgument] = None,
             field_name: Optional[str] = None,
             upload_id: Optional[str] = None,
             connection: Optional[str] = None,
@@ -133,6 +170,12 @@ class UploadToolsMixin:
             `field_name` it is written into that Binary/Image field and
             replaces what was there (e.g. product.template image_1920).
 
+            The user put a file in the chat but your client gives you no file
+            object (most chats): call without `file`. You get a link to a page
+            where the user drops the file; give them the link, and when they
+            say it is done call again with the same arguments and `upload_id`.
+            Never paste or retype a file's content.
+
             A file on disk (you have a shell, the client gives you no file
             object): describe it yourself, {"id": "f1", "name": "bon.pdf",
             "mimeType": "application/pdf", "size": <bytes>}, plus
@@ -145,7 +188,8 @@ class UploadToolsMixin:
             Args:
                 model: Odoo model of the record, e.g. 'sale.order'.
                 record_id: ID of the record.
-                file: The file to upload, as your client provides it.
+                file: The file to upload, as your client provides it, or as you
+                    describe a file on disk. Leave it out for an upload page.
                 field_name: Optional. A Binary or Image field to write instead
                     of adding an attachment.
                 upload_id: Only on the second call after an upload link: the
@@ -185,17 +229,8 @@ class UploadToolsMixin:
         (``requestState``). Any other client gets the upload target as a link
         and an ``upload_id`` it passes back, the same state by another road.
         """
-        size = file.get("size") if isinstance(file, dict) else None
-        if not isinstance(size, int) or not file.get("id"):
-            raise ValidationError("`file` must be the file object your client gives you")
-        if size <= 0:
-            raise ValidationError("The file is empty")
-        if not _MIME_RE.match(str(file.get("mimeType") or "")):
-            raise ValidationError("`file.mimeType` must be a MIME type such as application/pdf")
-        if size > MAX_UPLOAD_BYTES:
-            raise ValidationError(
-                f"The file is {size} bytes; the most this tool takes is {MAX_UPLOAD_BYTES} bytes"
-            )
+        if file is not None:
+            _check_file(file)
         state = (getattr(ctx, "request_state", None) if ctx is not None else None) or upload_id
         try:
             connection, access_controller, sub = await self._get_user_context(  # type: ignore[attr-defined]
@@ -221,15 +256,42 @@ class UploadToolsMixin:
                 await self._check_target(
                     connection, access_controller, model, record_id, field_name
                 )
+                if file is None:
+                    state_id, page = self.uploads.ask_page(sub, call)
+                    return upload_page_link(state_id, page)
                 state_id, targets = self.uploads.ask(sub, call, [file])
                 if client_accepts_uploads(ctx):
                     return InputRequiredResult(request_state=state_id, meta=upload_meta(targets))
                 return upload_link(state_id, targets[0], file)
             if self.uploads is None:
                 raise ValidationError("This server takes no uploads")
-            data = self.uploads.take(state, sub, call)[str(file["id"])]
+            if file is None:
+                got = self.uploads.take_received(state, sub, call)["page"]
+                mime = got.mime_type if _MIME_RE.match(got.mime_type or "") else None
+                file = {
+                    "id": "page",
+                    "name": got.name or "upload",
+                    "mimeType": mime or sniff_mime_type(got.data),
+                }
+                data = got.data
+            else:
+                data = self.uploads.take(state, sub, call)[str(file["id"])]
             async with _BINARY_UPLOAD_SEMAPHORE:
-                return await self._write_file(connection, model, record_id, field_name, file, data)
+                result = await self._write_file(
+                    connection, model, record_id, field_name, file, data
+                )
+            # Who sent what where, for a question about a file later on: the
+            # subject, the size and the hash, never the content or its name.
+            logger.info(
+                "file_upload: %s wrote %d bytes sha256=%s to %s(%s)%s",
+                sub,
+                len(data),
+                result.structured_content["sha256"],
+                model,
+                record_id,
+                f".{field_name}" if field_name else "",
+            )
+            return result
         except UploadRefused as e:
             return CallToolResult(content=[TextContent(type="text", text=str(e))], is_error=True)
         except ValidationError:
