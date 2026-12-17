@@ -31,6 +31,7 @@ EXPECTED = {
     "record_import": (False, True),
     "binary_field_set": (False, True),
     "file_get": (True, False),
+    "file_upload": (False, True),
     "record_delete": (False, True),
     "records_delete": (False, True),
     "message_post": (False, True),  # sends mail, which cannot be taken back

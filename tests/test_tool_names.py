@@ -23,6 +23,7 @@ VERBS = {
     "search",
     "set",
     "update",
+    "upload",
 }
 _SHAPE = re.compile(r"^[a-z]+(_[a-z]+)+$")
 

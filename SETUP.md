@@ -117,7 +117,7 @@ ODOO_URL=https://your-odoo.com ODOO_API_KEY=your_api_key \
 | `ODOO_MCP_TRANSPORT` | No | `stdio` | `stdio` or `streamable-http` |
 | `ODOO_MCP_HOST` | No | `localhost` | Bind address for HTTP mode |
 | `ODOO_MCP_PORT` | No | `8000` | Port for HTTP mode |
-| `ODOO_MCP_PUBLIC_URL` | No | -- | Address clients reach the HTTP server at (`https://mcp.example.com`). With it, `file_get` hands files out as downloads from `/downloads/...` on this server, links valid for an hour. Without it (and always on stdio), `file_get` answers with the file's address in Odoo instead |
+| `ODOO_MCP_PUBLIC_URL` | No | -- | Address clients reach the HTTP server at (`https://mcp.example.com`). With it, `file_get` hands files out as downloads from `/downloads/...` and `file_upload` takes files at `/uploads/...` on this server, links valid for an hour. Without it (and always on stdio), `file_get` answers with the file's address in Odoo instead |
 | `ODOO_MCP_ALLOWED_HOSTS` | HTTP off localhost | -- | Comma-separated host names clients use to reach the server (`mcp.example.lan`, `10.0.0.5:8000`). Requests with any other `Host` are refused, which stops DNS rebinding from a web page inside your network. The server will not start on a non-localhost address without it |
 | `ODOO_MCP_LOG_LEVEL` | No | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` |
 | `ODOO_MCP_DEFAULT_LIMIT` | No | `10` | Default search result limit |
