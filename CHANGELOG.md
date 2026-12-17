@@ -9,6 +9,22 @@ This is the public, source-available MCP server. Hosted-service features (billin
 management UI, admin dashboard, deploy infrastructure) live in the proprietary
 `odoo-mcp-pro-admin` package and are not tracked here.
 
+## [4.7.0] - 2026-12-17
+
+### Added
+- `file_upload`: put a file the user gave the chat into Odoo, as an
+  attachment on a record or into a binary/image field, without its bytes
+  passing through the model (#155, #238). The `file` argument is marked
+  `x-mcp-file`, so a client with the files extension describes the file and
+  sends its bytes itself: the first call answers `input_required` with an
+  upload target, the client PUTs the bytes to `/uploads/<token>`, and the
+  retry checks size and SHA-256 before writing anything. A call that cannot
+  run (no record, wrong field, no rights) asks for no upload. A client
+  without upload is pointed to `binary_field_set` with a URL.
+- The server advertises `{"upload": {}}` for the files extension where the
+  upload route is mounted (`create_fastmcp_app(file_uploads=True)`; standalone
+  with `ODOO_MCP_PUBLIC_URL` over HTTP).
+
 ## [4.6.0] - 2026-12-17
 
 ### Added

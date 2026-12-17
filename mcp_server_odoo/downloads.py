@@ -61,13 +61,21 @@ _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 
 
 class FilesExtension(Extension):
-    """Advertises the files extension. Download only, so the settings are ``{}``.
+    """Advertises the files extension: ``{}`` for downloads only, and
+    ``{"upload": {}}`` when this server also takes files (uploads.py).
 
-    Claude's docs: 'If you only return files, set it to `{}`.' Upload is a
-    setting of its own (``{"upload": {}}``) and arrives with the upload tools.
+    Claude's docs: 'If you only return files, set it to `{}`.' A server
+    without a public address (stdio) cannot take a file, so it says download
+    only.
     """
 
     identifier = FILES_EXTENSION
+
+    def __init__(self, *, upload: bool = False):
+        self.upload = upload
+
+    def settings(self) -> Dict[str, Any]:
+        return {"upload": {}} if self.upload else {}
 
 
 @dataclass(frozen=True)
@@ -232,7 +240,7 @@ def download_route(store: DownloadStore) -> Route:
     return Route(DOWNLOAD_PATH, serve, methods=["GET", "HEAD"], name="download")
 
 
-_TOKEN_IN_PATH = re.compile(r"(/downloads/)[A-Za-z0-9_-]+")
+_TOKEN_IN_PATH = re.compile(r"(/(?:downloads|uploads)/)[A-Za-z0-9_-]+")
 
 
 class _RedactTokens(logging.Filter):

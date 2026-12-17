@@ -45,7 +45,7 @@ The SaaS features (multi-tenant, OAuth, admin UI, billing) live in the private
   `connection_protocol.OdooConnectionProtocol`, `tools._common.run_blocking`,
   `safe_fetch.is_unreachable_host`, `classification.is_odoo_platform_host`,
   `exceptions.{BLOCKED, OdooExecutionError, OdooTimeoutError}`,
-  `server.STREAMABLE_HTTP_OPTIONS`, `downloads.{DownloadStore, download_route}`, and the logger names of
+  `server.STREAMABLE_HTTP_OPTIONS`, `downloads.{DownloadStore, download_route}`, `uploads.{UploadStore, upload_route}`, and the logger names of
   `odoo_json2_connection`, `odoo_json2_orm` and `odoo_connection.orm` (admin
   silences them while it writes a secret). Breaking any of these breaks admin;
   `tests/test_admin_contract.py` pins the list, change both together.
@@ -54,7 +54,7 @@ The SaaS features (multi-tenant, OAuth, admin UI, billing) live in the private
 
 **Admin extension contract** (admin subclasses/imports these — rename only in
 coordination with the admin repo):
-- `server.create_fastmcp_app(*, auth=None, token_verifier=None, extra_instructions=None, on_skill_call=None)` — single source
+- `server.create_fastmcp_app(*, auth=None, token_verifier=None, extra_instructions=None, on_skill_call=None, file_uploads=False)` — single source
   of truth for `MCPServer` construction; admin's multi-tenant entry point uses it.
   The name predates the mcp 2.x rename of `FastMCP` and stays. On 2.x the
   transport flags moved off the server: build the HTTP app with
@@ -74,6 +74,10 @@ coordination with the admin repo):
   links. Whoever serves HTTP sets it and mounts `downloads.download_route(store)`
   (standalone: `run_http` when `ODOO_MCP_PUBLIC_URL` is set). Unset, `file_get`
   answers with the file's address in Odoo
+- `tools.OdooToolHandler.uploads` — the `UploadStore` behind `file_upload`.
+  Set it, mount `uploads.upload_route(store)` and pass
+  `create_fastmcp_app(file_uploads=True)` together, or the client is told
+  uploads exist where they do not
 - `transport_owner` — both connection classes answer it with themselves; a
   wrapper that is new per call (admin's tracking proxy) forwards it to the
   wrapped connection, so `tools._common.run_blocking` serializes on one lock
@@ -128,10 +132,11 @@ collection time).
 | File | Role |
 |------|------|
 | `server.py` | Factory pattern, `MCPServer` setup, stdio/HTTP runners |
-| `tools/` | MCP tools as mixins on `OdooToolHandler` (crud, query, aggregate, export, bulk, binary, files, messaging, introspection, methods); `apps.py` + `payment_register.html` are the one MCP App, `input_required.py` the 2026-07-28 form round trip |
+| `tools/` | MCP tools as mixins on `OdooToolHandler` (crud, query, aggregate, export, bulk, binary, files, upload, messaging, introspection, methods); `apps.py` + `payment_register.html` are the one MCP App, `input_required.py` the 2026-07-28 form round trip |
 | `resources/` | MCP resources (URI-based): handler, retrieval, formatting |
 | `schemas.py` | Pydantic result models |
 | `downloads.py` | Files extension: the in-memory download store behind `file_get` and its `/downloads/{token}` route |
+| `uploads.py` | Files extension, upload half: request states and bytes behind `file_upload`, `PUT /uploads/{token}` |
 | `odoo_json2_connection.py` | JSON/2 client (httpx, Odoo 19+); ORM mixin in `odoo_json2_orm.py` |
 | `odoo_connection/` | XML-RPC client (stdlib, Odoo 14-18): core, auth, orm |
 | `connection_protocol.py` | Protocol class for connection interface |

@@ -26,6 +26,8 @@ ADMIN_IMPORTS = [
     ("mcp_server_odoo.error_handling", "as_resource_error"),
     ("mcp_server_odoo.downloads", "DownloadStore"),
     ("mcp_server_odoo.downloads", "download_route"),
+    ("mcp_server_odoo.uploads", "UploadStore"),
+    ("mcp_server_odoo.uploads", "upload_route"),
     ("mcp_server_odoo.exceptions", "BLOCKED"),
     ("mcp_server_odoo.exceptions", "OdooConnectionError"),
     ("mcp_server_odoo.exceptions", "OdooExecutionError"),
@@ -59,7 +61,7 @@ def test_create_fastmcp_app_signature():
     from mcp_server_odoo.server import create_fastmcp_app
 
     params = inspect.signature(create_fastmcp_app).parameters
-    for kw in ("auth", "token_verifier", "extra_instructions", "on_skill_call"):
+    for kw in ("auth", "token_verifier", "extra_instructions", "on_skill_call", "file_uploads"):
         assert kw in params, kw
         assert params[kw].kind is inspect.Parameter.KEYWORD_ONLY
 

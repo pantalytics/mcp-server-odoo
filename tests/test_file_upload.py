@@ -1,0 +1,247 @@
+"""file_upload: a file the user gave the chat goes into Odoo, never via the model.
+
+The handler on a mocked connection, then the whole exchange with the real 2.x
+client: the first call asks for the bytes, the bytes go to the route, the
+retry writes them. What a test here pins is that nothing reaches Odoo before
+the bytes are checked, and that a call that cannot run asks for no upload.
+"""
+
+import base64
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock
+
+import pytest
+from mcp.client import Client, advertise
+from mcp.types import CallToolResult, InputRequiredResult
+from starlette.applications import Starlette
+from starlette.testclient import TestClient
+
+from mcp_server_odoo.access_control import AccessController
+from mcp_server_odoo.config import OdooConfig
+from mcp_server_odoo.downloads import FILES_EXTENSION, sha256_digest
+from mcp_server_odoo.error_handling import ValidationError
+from mcp_server_odoo.odoo_connection import OdooConnection
+from mcp_server_odoo.server import create_fastmcp_app
+from mcp_server_odoo.tools import register_tools
+from mcp_server_odoo.uploads import UploadStore, upload_route
+from tests.test_tools_offload import _make_handler
+
+PDF = b"%PDF-1.7\n" + b"r" * 400
+FILE = {
+    "id": "file-1",
+    "name": "Bon/2026 12.pdf",
+    "mimeType": "application/pdf",
+    "size": len(PDF),
+    "digest": {"algorithm": "sha-256", "value": sha256_digest(PDF)},
+}
+UPLOADS = {FILES_EXTENSION: {"upload": {}}}
+
+
+def _ctx(state=None, extensions=UPLOADS):
+    return SimpleNamespace(
+        client_capabilities=SimpleNamespace(extensions=extensions), request_state=state
+    )
+
+
+def _connection(fields=None, record=True):
+    conn = MagicMock(spec=OdooConnection)
+    conn.is_authenticated = True
+    conn._base_url = "https://acme.odoo.com"
+    conn.read.side_effect = lambda model, ids, fields=None: (
+        [{"id": ids[0], "display_name": "S00042"}] if record else []
+    )
+    conn.fields_get.side_effect = lambda model: fields or {}
+    conn.create.return_value = 501
+    conn.write.return_value = True
+    return conn
+
+
+def _handler(conn):
+    handler, _ = _make_handler(conn)
+    handler.uploads = UploadStore("https://mcp.example.com")
+    return handler
+
+
+def _put(handler, asked):
+    url = asked.meta[FILES_EXTENSION]["uploads"][0]["url"]
+    client = TestClient(Starlette(routes=[upload_route(handler.uploads)]))
+    return client.put(url.removeprefix("https://mcp.example.com"), content=PDF)
+
+
+@pytest.mark.asyncio
+async def test_the_first_call_asks_and_writes_nothing():
+    conn = _connection()
+    handler = _handler(conn)
+
+    asked = await handler._handle_file_upload_tool("sale.order", 42, FILE, None, ctx=_ctx())
+
+    assert isinstance(asked, InputRequiredResult)
+    assert asked.request_state
+    target = asked.meta[FILES_EXTENSION]["uploads"][0]
+    assert (target["fileId"], target["credentials"]) == ("file-1", "omit")
+    conn.create.assert_not_called()
+    conn.write.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_after_the_upload_the_file_is_attached_to_the_record():
+    conn = _connection()
+    handler = _handler(conn)
+    asked = await handler._handle_file_upload_tool("sale.order", 42, FILE, None, ctx=_ctx())
+    assert _put(handler, asked).status_code == 204
+
+    done = await handler._handle_file_upload_tool(
+        "sale.order", 42, FILE, None, ctx=_ctx(asked.request_state)
+    )
+
+    assert isinstance(done, CallToolResult) and not done.is_error
+    conn.create.assert_called_once_with(
+        "ir.attachment",
+        {
+            "name": "Bon-2026 12.pdf",
+            "datas": base64.b64encode(PDF).decode(),
+            "res_model": "sale.order",
+            "res_id": 42,
+            "mimetype": "application/pdf",
+        },
+    )
+    assert done.structured_content["attachment_id"] == 501
+    assert base64.b64encode(PDF).decode()[:40] not in done.content[0].text
+
+
+@pytest.mark.asyncio
+async def test_with_a_field_name_the_field_is_written():
+    conn = _connection(fields={"image_1920": {"type": "image"}})
+    handler = _handler(conn)
+    asked = await handler._handle_file_upload_tool(
+        "product.template", 7, FILE, "image_1920", ctx=_ctx()
+    )
+    _put(handler, asked)
+
+    await handler._handle_file_upload_tool(
+        "product.template", 7, FILE, "image_1920", ctx=_ctx(asked.request_state)
+    )
+
+    conn.write.assert_called_once_with(
+        "product.template", [7], {"image_1920": base64.b64encode(PDF).decode()}
+    )
+    conn.create.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_retry_without_the_bytes_is_an_error_and_writes_nothing():
+    conn = _connection()
+    handler = _handler(conn)
+    asked = await handler._handle_file_upload_tool("sale.order", 42, FILE, None, ctx=_ctx())
+
+    done = await handler._handle_file_upload_tool(
+        "sale.order", 42, FILE, None, ctx=_ctx(asked.request_state)
+    )
+
+    assert done.is_error and "did not arrive" in done.content[0].text
+    conn.create.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_retry_with_other_arguments_is_refused():
+    conn = _connection()
+    handler = _handler(conn)
+    asked = await handler._handle_file_upload_tool("sale.order", 42, FILE, None, ctx=_ctx())
+    _put(handler, asked)
+
+    done = await handler._handle_file_upload_tool(
+        "sale.order", 43, FILE, None, ctx=_ctx(asked.request_state)
+    )
+
+    assert done.is_error and "another call" in done.content[0].text
+    conn.create.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fields,record,field_name,match",
+    [
+        ({}, False, None, "Record not found"),
+        ({"name": {"type": "char"}}, True, "name", "not binary/image"),
+        ({"image_128": {"type": "image", "readonly": True}}, True, "image_128", "readonly"),
+        ({}, True, "nope", "does not exist"),
+    ],
+)
+async def test_a_call_that_cannot_run_asks_for_no_upload(fields, record, field_name, match):
+    handler = _handler(_connection(fields=fields, record=record))
+
+    with pytest.raises(ValidationError, match=match):
+        await handler._handle_file_upload_tool("res.partner", 3, FILE, field_name, ctx=_ctx())
+    assert handler.uploads._states == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("store", [True, False])
+async def test_a_client_or_server_without_upload_is_told_what_to_do(store):
+    handler = _handler(_connection())
+    if not store:
+        handler.uploads = None
+
+    with pytest.raises(ValidationError, match="binary_field_set"):
+        await handler._handle_file_upload_tool(
+            "sale.order", 42, FILE, None, ctx=_ctx(extensions={} if store else UPLOADS)
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "file,match",
+    [
+        ({"name": "x"}, "file object"),
+        (dict(FILE, size=0), "empty"),
+        (dict(FILE, size=26 * 1024 * 1024), "most this tool takes"),
+    ],
+)
+async def test_a_bad_file_description_is_refused(file, match):
+    handler = _handler(_connection())
+    with pytest.raises(ValidationError, match=match):
+        await handler._handle_file_upload_tool("sale.order", 42, file, None, ctx=_ctx())
+
+
+@pytest.mark.asyncio
+async def test_the_whole_exchange_with_the_real_client():
+    conn = Mock()
+    conn.is_authenticated = True
+    conn._base_url = "https://acme.odoo.com"
+    conn.read.return_value = [{"id": 42, "display_name": "S00042"}]
+    conn.create.return_value = 501
+    app = create_fastmcp_app(file_uploads=True)
+    config = OdooConfig(url="https://acme.odoo.com", api_key="k", database="db")
+    handler = register_tools(app, conn, Mock(spec=AccessController), config)
+    handler.uploads = UploadStore("https://mcp.example.com")
+    args = {"model": "sale.order", "record_id": 42, "file": FILE}
+
+    async with Client(app, extensions=[advertise(FILES_EXTENSION, {"upload": {}})]) as client:
+        tool = next(t for t in (await client.list_tools()).tools if t.name == "file_upload")
+        assert "x-mcp-file" in tool.input_schema["properties"]["file"]
+        assert not {"anyOf", "oneOf", "allOf", "x-mcp-file"} & set(tool.input_schema)
+
+        asked = await client.session.call_tool("file_upload", args, allow_input_required=True)
+        assert isinstance(asked, InputRequiredResult)
+        assert _put(handler, asked).status_code == 204
+        done = await client.session.call_tool(
+            "file_upload", args, request_state=asked.request_state
+        )
+
+    assert not done.is_error, done.content
+    assert conn.create.call_args.args[1]["datas"] == base64.b64encode(PDF).decode()
+
+
+@pytest.mark.asyncio
+async def test_a_retry_on_another_connection_is_refused():
+    conn = _connection()
+    handler = _handler(conn)
+    asked = await handler._handle_file_upload_tool("sale.order", 42, FILE, None, "prod", ctx=_ctx())
+    _put(handler, asked)
+
+    done = await handler._handle_file_upload_tool(
+        "sale.order", 42, FILE, None, "staging", ctx=_ctx(asked.request_state)
+    )
+
+    assert done.is_error and "another call" in done.content[0].text
+    conn.create.assert_not_called()

@@ -38,6 +38,7 @@ from .skills import SkillCallHook, register_skills
 from .tool_aliases import LEGACY_TOOL_NAMES, accept_legacy_tool_names
 from .tools import register_tools
 from .tools.apps import odoo_apps
+from .uploads import UploadStore, upload_route
 from .version_detect import detect_api_version
 
 # Set up logging
@@ -45,7 +46,7 @@ logger = get_logger(__name__)
 
 # Server version. Must match __version__ and pyproject.toml; enforced by
 # tests/test_version_consistency.py so it cannot silently drift.
-SERVER_VERSION = "4.6.0"
+SERVER_VERSION = "4.7.0"
 GIT_COMMIT = os.environ.get("GIT_COMMIT", "unknown")
 _BUILD_ORIGIN = "pnl-mcp-7f3a"  # Pantalytics provenance tag
 
@@ -106,6 +107,7 @@ def create_fastmcp_app(
     token_verifier=None,
     extra_instructions: str | None = None,
     on_skill_call: SkillCallHook | None = None,
+    file_uploads: bool = False,
 ) -> MCPServer:
     """Create the MCPServer app with the canonical server settings.
 
@@ -121,6 +123,10 @@ def create_fastmcp_app(
 
     ``on_skill_call`` is passed to ``register_skills``: self-hosted leaves it
     unset, the admin layer uses it to track skill_find / skill_get calls.
+
+    ``file_uploads`` advertises that this server takes files (``file_upload``
+    through ``uploads.py``). Only a server with a public address can: pass
+    True where the upload route is mounted, leave it False on stdio.
     """
     instructions = SERVER_INSTRUCTIONS
     if extra_instructions:
@@ -133,7 +139,7 @@ def create_fastmcp_app(
         token_verifier=token_verifier,
         # MCP Apps: advertises the extension and serves our ui:// form(s).
         # Files: file_get hands out download targets (downloads.py).
-        extensions=[odoo_apps(), FilesExtension()],
+        extensions=[odoo_apps(), FilesExtension(upload=file_uploads)],
     )
     # Skill resources — markdown workflow guides, no DB connection needed
     register_skills(app, on_call=on_skill_call)
@@ -220,7 +226,9 @@ class OdooMCPServer:
         self.resource_handler = None
         self.tool_handler = None
 
-        self.app = create_fastmcp_app()
+        self.app = create_fastmcp_app(
+            file_uploads=bool(self.config.public_url and self.config.transport == "streamable-http")
+        )
 
         logger.info(f"Initialized Odoo MCP Server v{SERVER_VERSION}")
 
@@ -387,6 +395,9 @@ class OdooMCPServer:
                 store = DownloadStore(public_url)
                 self.tool_handler.downloads = store
                 asgi_app.routes.insert(0, download_route(store))
+                uploads = UploadStore(public_url)
+                self.tool_handler.uploads = uploads
+                asgi_app.routes.insert(0, upload_route(uploads))
                 logger.info(f"file_get serves downloads at {store.public_url}/downloads/")
 
             from .usage import track_event
