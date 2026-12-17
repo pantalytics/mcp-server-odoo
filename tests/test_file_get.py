@@ -94,7 +94,9 @@ async def test_a_declaring_client_gets_a_download_target():
     assert target["credentials"] == "omit"
     download = handler.downloads.get(target["url"].rsplit("/", 1)[1])
     assert download.data == PDF
-    assert _text(result) == f"Offering INV-2026-0001.pdf ({len(PDF)} bytes) for download."
+    assert _text(result).startswith(f"Offering INV-2026-0001.pdf ({len(PDF)} bytes) for download.")
+    # A client that strips the target still leaves the user the link.
+    assert target["url"] in _text(result)
     assert result.structured_content["delivered"] is True
     assert result.structured_content["odoo_url"] == (
         "https://acme.odoo.com/web/content/7?download=true"

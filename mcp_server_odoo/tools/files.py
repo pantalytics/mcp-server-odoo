@@ -339,7 +339,13 @@ class FileToolsMixin:
             delivered = client_accepts_downloads(ctx)
             if delivered:
                 meta = download_meta(download)
-                message = f"Offering {name} ({size} bytes) for download."
+                # The link goes in the text too: a client may strip the target
+                # (claude.ai does for a connector without a directory listing),
+                # and then the text is all the user has.
+                message = (
+                    f"Offering {name} ({size} bytes) for download. If it does not "
+                    f"appear, give the user this link, which works for an hour: {url}"
+                )
             else:
                 message = (
                     f"No file was delivered in the chat: this client does not accept MCP "

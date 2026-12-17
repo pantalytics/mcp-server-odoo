@@ -9,6 +9,14 @@ This is the public, source-available MCP server. Hosted-service features (billin
 management UI, admin dashboard, deploy infrastructure) live in the proprietary
 `odoo-mcp-pro-admin` package and are not tracked here.
 
+## [4.7.1] - 2026-12-17
+
+### Fixed
+- `file_get` puts the download link in its text also when the client takes
+  the file as a download target. A client may strip the target (claude.ai
+  does for a connector that is not linked to a Connectors Directory listing),
+  and the user then saw "Offering ... for download" and no file and no link.
+
 ## [4.7.0] - 2026-12-17
 
 ### Added
