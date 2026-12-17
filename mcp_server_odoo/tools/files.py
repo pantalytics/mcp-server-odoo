@@ -1,0 +1,364 @@
+# SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: 2025-2026 Pantalytics B.V.
+"""``file_get``: a file from Odoo, handed to the client instead of the model.
+
+Before this tool an agent that wanted an invoice PDF or an attached photo
+asked ``record_get`` for ``datas`` and got a base64 string through the model,
+which breaks a few kilobytes in. Here the server reads the bytes, keeps them
+behind a short-lived link (``downloads.DownloadStore``) and answers with the
+files extension's download target, so the client fetches the file itself
+(issue #238). A client without the extension gets the link as text; a server
+without a public address says where the file is in Odoo.
+
+Rendering a report that was never generated is not here: Odoo offers no
+public RPC method that renders one (``_render_qweb_pdf`` is private and the
+``/report`` routes want a browser session, not an API key).
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import mimetypes
+from datetime import datetime, timezone
+from typing import Any, Dict, Optional, Tuple
+
+from mcp.server.mcpserver import Context
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
+
+from ..access_control import AccessControlError
+from ..downloads import (
+    MAX_DOWNLOAD_BYTES,
+    DownloadStore,
+    client_accepts_downloads,
+    download_meta,
+    sha256_digest,
+)
+from ..error_handling import ValidationError
+from ..error_sanitizer import ErrorSanitizer
+from ..odoo_connection import OdooConnectionError
+from ..schemas import FileGetResult
+from ._common import (
+    _BINARY_UPLOAD_SEMAPHORE,
+    _current_sub,
+    logger,
+    odoo_error_as_validation,
+    run_blocking,
+    validate_access,
+)
+
+_SIGNATURES = (
+    (b"%PDF-", "application/pdf"),
+    (b"\x89PNG\r\n\x1a\n", "image/png"),
+    (b"\xff\xd8\xff", "image/jpeg"),
+    (b"GIF87a", "image/gif"),
+    (b"GIF89a", "image/gif"),
+    (b"PK\x03\x04", "application/zip"),
+)
+
+_FILENAME_SUFFIXES = ("_filename", "_name", "_fname")
+"""Char fields Odoo modules use to keep a binary field's file name next to it."""
+
+
+def sniff_mime_type(data: bytes) -> str:
+    """The type the bytes announce, or ``application/octet-stream``."""
+    for signature, mime_type in _SIGNATURES:
+        if data.startswith(signature):
+            return mime_type
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    head = data[:512].lstrip().lower()
+    if head.startswith(b"<svg") or (head.startswith(b"<?xml") and b"<svg" in head):
+        return "image/svg+xml"
+    return "application/octet-stream"
+
+
+def _with_extension(name: str, mime_type: str) -> str:
+    """``name`` with the extension that fits ``mime_type`` when it has none."""
+    if "." in name.rsplit("/", 1)[-1]:
+        return name
+    extension = mimetypes.guess_extension(mime_type) or ""
+    return f"{name}{extension}"
+
+
+def _safe_name(name: str) -> str:
+    """A file name, not a path: no separators, no control characters."""
+    cleaned = "".join("-" if c in "/\\" or ord(c) < 32 else c for c in name)
+    return cleaned.strip().lstrip(".") or "file"
+
+
+def _check_size(size: int) -> None:
+    if size > MAX_DOWNLOAD_BYTES:
+        raise ValidationError(
+            f"The file is {size} bytes; the most this tool hands out is "
+            f"{MAX_DOWNLOAD_BYTES} bytes. Open it in Odoo instead."
+        )
+
+
+def _decode(datas: Any) -> bytes:
+    if not datas:
+        raise ValidationError("The file is empty: Odoo holds no content for it")
+    try:
+        return base64.b64decode(datas, validate=False)
+    except (binascii.Error, ValueError, TypeError) as e:
+        raise ValidationError(f"Odoo returned content that is not base64: {e}") from e
+
+
+class FileToolsMixin:
+    """``file_get``. ``downloads`` is set by whoever serves the download route."""
+
+    downloads: Optional[DownloadStore] = None
+
+    def _register_file_tools(self):
+        """Register the file download tool."""
+
+        @self.tool(  # type: ignore[attr-defined]
+            title="Get File (download an attachment or a binary field)",
+            annotations=ToolAnnotations(
+                read_only_hint=True,
+                destructive_hint=False,
+                idempotent_hint=True,
+                open_world_hint=True,
+            ),
+        )
+        async def file_get(
+            attachment_id: Optional[int] = None,
+            model: Optional[str] = None,
+            record_id: Optional[int] = None,
+            field_name: Optional[str] = None,
+            connection: Optional[str] = None,
+            ctx: Optional[Context] = None,  # injected by the SDK, never by the model
+        ) -> CallToolResult:
+            """Give the user a file stored in Odoo: an attachment or a binary field.
+
+            Use this for: an invoice or quotation PDF that is already attached
+            to the record, a supplier's document, a photo, a product image, a
+            company logo. The file goes to the user's client as a download;
+            its bytes do not pass through you. Do NOT read `datas` with
+            record_get or record_search to get a file; use this tool.
+
+            Pass either `attachment_id` (an ir.attachment id; find one with
+            record_search on ir.attachment, domain [["res_model", "=", ...],
+            ["res_id", "=", ...]]) or `model` + `record_id` + `field_name` for
+            a binary/image field such as product.template.image_1920.
+
+            A report that was never generated (no PDF attached to the record
+            yet) cannot be rendered through this tool.
+
+            Args:
+                attachment_id: ir.attachment id of the file.
+                model: Model holding a binary field, e.g. 'product.template'.
+                record_id: Record id on that model.
+                field_name: Binary or image field on that model.
+                connection: Optional. Target a specific Odoo connection by the
+                    id from server_info_get's `connections` list. Hosted
+                    multi-tenant only; ignored when self-hosting.
+
+            Returns:
+                The file's name, type and size, and how it was delivered: as a
+                download in the chat, as a link that works for an hour, or as
+                its address in Odoo.
+            """
+            result = await self._handle_file_get_tool(
+                attachment_id, model, record_id, field_name, connection, ctx
+            )
+            self._track_usage(_current_sub.get(), "file_get")  # type: ignore[attr-defined]
+            return result
+
+    async def _handle_file_get_tool(
+        self,
+        attachment_id: Optional[int],
+        model: Optional[str],
+        record_id: Optional[int],
+        field_name: Optional[str],
+        connection_selector: Optional[str] = None,
+        ctx: Any = None,
+    ) -> CallToolResult:
+        """Read the file, keep it behind a link and offer it to the client."""
+        by_field = any(v is not None for v in (model, record_id, field_name))
+        if attachment_id is not None and by_field:
+            raise ValidationError(
+                "Pass either attachment_id, or model + record_id + field_name, not both"
+            )
+        if attachment_id is None and not (model and record_id is not None and field_name):
+            raise ValidationError(
+                "Pass attachment_id, or all three of model, record_id and field_name"
+            )
+        try:
+            connection, access_controller, _sub = await self._get_user_context(  # type: ignore[attr-defined]
+                connection_selector
+            )
+            if not connection.is_authenticated:
+                raise ValidationError("Not authenticated with Odoo")
+            base_url = (
+                getattr(connection, "_base_url", None)
+                or (self.config.url if getattr(self, "config", None) else "")  # type: ignore[attr-defined]
+            ).rstrip("/")
+            # The checks and the metadata run outside the shared slot, so a slow
+            # Odoo cannot hold one other tenants wait on (as in binary.py).
+            if attachment_id is not None:
+                name, mime_type = await self._attachment_meta(
+                    connection, access_controller, attachment_id
+                )
+                odoo_url = f"{base_url}/web/content/{attachment_id}?download=true"
+            else:
+                attachment_id, name, mime_type = await self._field_meta(
+                    connection, access_controller, model, record_id, field_name
+                )
+                odoo_url = f"{base_url}/web/content/{model}/{record_id}/{field_name}?download=true"
+            async with _BINARY_UPLOAD_SEMAPHORE:
+                if attachment_id is not None:
+                    rows = await run_blocking(
+                        connection, connection.read, "ir.attachment", [attachment_id], ["datas"]
+                    )
+                    data = _decode(rows[0].get("datas") if rows else None)
+                else:
+                    data = await self._read_field_bytes(connection, model, record_id, field_name)
+                mime_type = mime_type or sniff_mime_type(data)
+                return self._deliver(
+                    data, _with_extension(name, mime_type), mime_type, odoo_url, ctx
+                )
+        except ValidationError:
+            raise
+        except AccessControlError as e:
+            raise ValidationError(f"AccessError: {e}") from e
+        except OdooConnectionError as e:
+            raise odoo_error_as_validation(e) from e
+        except Exception as e:
+            logger.error(f"Error in file_get tool: {e}")
+            raise ValidationError(
+                f"Failed to get the file: {ErrorSanitizer.sanitize_message(str(e))}"
+            ) from e
+
+    async def _attachment_meta(
+        self, connection: Any, access_controller: Any, attachment_id: int
+    ) -> Tuple[str, Optional[str]]:
+        """Name and type of a stored attachment; refuses a link or a file too big."""
+        await validate_access(connection, access_controller, "ir.attachment", "read")
+        meta = await run_blocking(
+            connection,
+            connection.read,
+            "ir.attachment",
+            [attachment_id],
+            ["name", "mimetype", "file_size", "type", "url"],
+        )
+        if not meta:
+            raise ValidationError(f"Attachment {attachment_id} not found")
+        meta = meta[0]
+        if meta.get("type") == "url":
+            raise ValidationError(
+                f"Attachment {attachment_id} is a link, not a stored file: {meta.get('url')}"
+            )
+        _check_size(meta.get("file_size") or 0)
+        name = _safe_name(meta.get("name") or f"attachment-{attachment_id}")
+        return name, meta.get("mimetype") or None
+
+    async def _field_meta(
+        self,
+        connection: Any,
+        access_controller: Any,
+        model: str,
+        record_id: int,
+        field_name: str,
+    ) -> Tuple[Optional[int], str, Optional[str]]:
+        """(attachment id or None, file name, type or None) of a binary field.
+
+        Most binary and image fields are kept as an ir.attachment
+        (``res_field``), which says its size before its bytes are read. A
+        field kept in its column gives None and is read whole, checked after.
+        """
+        await validate_access(connection, access_controller, model, "read")
+        fields_info = await run_blocking(connection, connection.fields_get, model)
+        if not isinstance(fields_info, dict) or field_name not in fields_info:
+            raise ValidationError(f"Field '{field_name}' does not exist on model '{model}'")
+        ftype = fields_info[field_name].get("type")
+        if ftype not in ("binary", "image"):
+            raise ValidationError(
+                f"Field '{field_name}' is type '{ftype}', not binary/image; "
+                "use record_get for other fields"
+            )
+        name_field = next(
+            (
+                f"{field_name}{suffix}"
+                for suffix in _FILENAME_SUFFIXES
+                if fields_info.get(f"{field_name}{suffix}", {}).get("type") == "char"
+            ),
+            None,
+        )
+        wanted = ["display_name"] + ([name_field] if name_field else [])
+        rows = await run_blocking(connection, connection.read, model, [record_id], wanted)
+        if not rows:
+            raise ValidationError(f"Record not found: {model} with ID {record_id}")
+        row = rows[0]
+        stem = (row.get(name_field) if name_field else None) or (
+            f"{row.get('display_name') or f'{model} {record_id}'} {field_name}"
+        )
+        name = _safe_name(str(stem))
+        ids = await run_blocking(
+            connection,
+            connection.search,
+            "ir.attachment",
+            [
+                ["res_model", "=", model],
+                ["res_id", "=", record_id],
+                ["res_field", "=", field_name],
+            ],
+            limit=1,
+        )
+        if not ids:
+            return None, name, None
+        _name, mime_type = await self._attachment_meta(connection, access_controller, ids[0])
+        return ids[0], name, mime_type
+
+    async def _read_field_bytes(
+        self, connection: Any, model: str, record_id: int, field_name: str
+    ) -> bytes:
+        """The bytes of a binary field kept in its column."""
+        rows = await run_blocking(connection, connection.read, model, [record_id], [field_name])
+        data = _decode(rows[0].get(field_name) if rows else None)
+        _check_size(len(data))
+        return data
+
+    def _deliver(
+        self, data: bytes, name: str, mime_type: str, odoo_url: str, ctx: Any
+    ) -> CallToolResult:
+        """Put the file behind a link and say how the user gets it."""
+        size = len(data)
+        meta: Optional[Dict[str, Any]] = None
+        if self.downloads is None:
+            delivered, url, expires = False, None, None
+            digest = sha256_digest(data)
+            message = (
+                f"No file was delivered: this server has no download address. "
+                f"{name} ({size} bytes) is in Odoo at {odoo_url} (the user must be signed in)."
+            )
+        else:
+            download = self.downloads.put(data, name, mime_type)
+            url, digest = download.url, download.digest
+            expires = datetime.fromtimestamp(download.expires_at, timezone.utc).isoformat()
+            delivered = client_accepts_downloads(ctx)
+            if delivered:
+                meta = download_meta(download)
+                message = f"Offering {name} ({size} bytes) for download."
+            else:
+                message = (
+                    f"No file was delivered in the chat: this client does not accept MCP "
+                    f"file downloads. Give the user this link to {name} ({size} bytes), "
+                    f"which works for an hour: {url}"
+                )
+        result = FileGetResult(
+            name=name,
+            mime_type=mime_type,
+            size_bytes=size,
+            sha256=digest,
+            delivered=delivered,
+            download_url=url,
+            expires_at=expires,
+            odoo_url=odoo_url,
+            message=message,
+        )
+        return CallToolResult(
+            content=[TextContent(type="text", text=message)],
+            structured_content=result.model_dump(),
+            meta=meta,
+        )

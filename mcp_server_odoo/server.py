@@ -21,6 +21,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 from .access_control import AccessController
 from .config import OdooConfig, get_config
+from .downloads import DownloadStore, FilesExtension, download_route
 from .error_handling import (
     ConfigurationError,
     ErrorContext,
@@ -131,7 +132,8 @@ def create_fastmcp_app(
         auth=auth,
         token_verifier=token_verifier,
         # MCP Apps: advertises the extension and serves our ui:// form(s).
-        extensions=[odoo_apps()],
+        # Files: file_get hands out download targets (downloads.py).
+        extensions=[odoo_apps(), FilesExtension()],
     )
     # Skill resources — markdown workflow guides, no DB connection needed
     register_skills(app, on_call=on_skill_call)
@@ -380,6 +382,12 @@ class OdooMCPServer:
                 transport_security=transport_security,
                 **STREAMABLE_HTTP_OPTIONS,
             )
+            public_url = self.config.public_url if self.config else None
+            if public_url:
+                store = DownloadStore(public_url)
+                self.tool_handler.downloads = store
+                asgi_app.routes.insert(0, download_route(store))
+                logger.info(f"file_get serves downloads at {store.public_url}/downloads/")
 
             from .usage import track_event
 

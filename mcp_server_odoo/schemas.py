@@ -389,6 +389,30 @@ class BinaryFieldResult(BaseModel):
     message: str = Field(description="Human-readable success or warning message")
 
 
+# --- File download ---
+
+
+class FileGetResult(BaseModel):
+    """A file read from Odoo and offered to the client for download."""
+
+    name: str = Field(description="File name")
+    mime_type: str = Field(description="MIME type")
+    size_bytes: int = Field(description="Size of the file in bytes")
+    sha256: str = Field(description="SHA-256 of the file, base64url without padding")
+    delivered: bool = Field(
+        description="True when the client received the file as a download; "
+        "False when only a link (or no file) came back"
+    )
+    download_url: Optional[str] = Field(
+        default=None, description="Short-lived link to the file on this server, if any"
+    )
+    expires_at: Optional[str] = Field(
+        default=None, description="When download_url stops working (ISO 8601, UTC)"
+    )
+    odoo_url: str = Field(description="The same file in Odoo, for a signed-in user")
+    message: str = Field(description="What happened, in one sentence")
+
+
 # --- Server Info ---
 
 
