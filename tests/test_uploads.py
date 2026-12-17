@@ -123,9 +123,28 @@ def test_a_state_expires_after_the_hour():
 
 def test_too_much_waiting_at_once_is_refused():
     store = UploadStore("https://mcp.example.com", max_pending_bytes=500)
-    store.ask("sub", "call", [_file()])
+    store.ask("sub", "call-1", [_file()])
     with pytest.raises(UploadRefused, match="too many files"):
-        store.ask("sub", "call", [_file()])
+        store.ask("other", "call-2", [_file()])
+
+
+def test_one_person_cannot_fill_the_room_for_everybody():
+    store = UploadStore("https://mcp.example.com", max_pending_per_owner=500)
+    store.ask("sub", "call-1", [_file()])
+    with pytest.raises(UploadRefused, match="too many uploads waiting"):
+        store.ask("sub", "call-2", [_file()])
+    store.ask("someone-else", "call-3", [_file()])  # others are not held up
+
+
+def test_asking_again_for_the_same_call_replaces_the_earlier_ask():
+    store = UploadStore("https://mcp.example.com", max_pending_per_owner=500)
+    first, _ = store.ask("sub", "call", [_file()])
+    second, targets = store.ask("sub", "call", [_file()])
+
+    with pytest.raises(UploadRefused, match="expired or does not exist"):
+        store.take(first, "sub", "call")
+    store.receive(_token(targets[0]), PDF)
+    assert store.take(second, "sub", "call") == {"file-1": PDF}
 
 
 def _client(store):

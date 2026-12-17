@@ -9,6 +9,19 @@ This is the public, source-available MCP server. Hosted-service features (billin
 management UI, admin dashboard, deploy infrastructure) live in the proprietary
 `odoo-mcp-pro-admin` package and are not tracked here.
 
+## [4.8.0] - 2026-12-17
+
+### Added
+- `file_upload` works for clients without the files extension too (Claude
+  Code, Codex, Cursor, scripts): the agent describes the file on disk (name,
+  type, size, and a SHA-256 if it can), gets an upload link with a ready
+  `curl` command and an `upload_id`, PUTs the file, and calls again with the
+  `upload_id`. The same checks run as for the extension (owner, call, size,
+  digest, one use, an hour), and the bytes never pass through the model. The
+  first step counts no usage.
+- `file_upload`'s answer carries the SHA-256 of what was written, so the
+  caller can compare it with the file it sent.
+
 ## [4.7.2] - 2026-12-17
 
 ### Fixed

@@ -102,3 +102,29 @@ async def test_an_image_goes_into_the_field(live):
     assert not done.is_error, done.content
     stored = conn.read("res.partner", [partner], ["image_1920"])[0]["image_1920"]
     assert _decode(stored).startswith(b"\x89PNG")
+
+
+@pytest.mark.asyncio
+async def test_the_link_route_for_a_client_without_the_extension(live):
+    """Claude Code, Codex, Cursor: a link and an upload_id instead of requestState."""
+    handler, conn, partner = live
+    file = {"id": "f1", "name": "link.pdf", "mimeType": "application/pdf", "size": len(PDF)}
+
+    asked = await handler._handle_file_upload_tool("res.partner", partner, file, None, ctx=None)
+    link = asked.structured_content
+    put = TestClient(Starlette(routes=[upload_route(handler.uploads)])).put(
+        link["upload_url"].removeprefix("https://mcp.example.com"), content=PDF
+    )
+    assert put.status_code == 204
+    done = await handler._handle_file_upload_tool(
+        "res.partner", partner, file, None, ctx=None, upload_id=link["upload_id"]
+    )
+
+    assert not done.is_error, done.content
+    attachment = done.structured_content["attachment_id"]
+    try:
+        content = "datas" if "datas" in conn.fields_get("ir.attachment") else "raw"
+        row = conn.read("ir.attachment", [attachment], [content])[0]
+        assert _decode(row[content]) == PDF
+    finally:
+        conn.unlink("ir.attachment", [attachment])
