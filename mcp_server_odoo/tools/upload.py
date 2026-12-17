@@ -51,7 +51,7 @@ from ._common import (
     run_blocking,
     validate_access,
 )
-from .files import _safe_name
+from .files import _safe_name, attachment_content_field
 
 FileArgument = Annotated[Dict[str, Any], WithJsonSchema(FILE_ARGUMENT_SCHEMA)]
 
@@ -235,7 +235,8 @@ class UploadToolsMixin:
             message = f"Wrote {name} ({len(data)} bytes) to {model}({record_id}).{field_name}."
             structured: Dict[str, Any] = {"field": field_name}
         else:
-            vals = {"name": name, "datas": b64, "res_model": model, "res_id": record_id}
+            content = await attachment_content_field(connection)
+            vals = {"name": name, content: b64, "res_model": model, "res_id": record_id}
             if file.get("mimeType"):
                 vals["mimetype"] = file["mimeType"]
             attachment_id = await run_blocking(connection, connection.create, "ir.attachment", vals)

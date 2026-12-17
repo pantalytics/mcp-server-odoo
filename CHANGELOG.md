@@ -9,6 +9,17 @@ This is the public, source-available MCP server. Hosted-service features (billin
 management UI, admin dashboard, deploy infrastructure) live in the proprietary
 `odoo-mcp-pro-admin` package and are not tracked here.
 
+## [4.7.2] - 2026-12-17
+
+### Fixed
+- `file_get` and `file_upload` work on Odoo saas-19.3, Odoo 20 and later
+  (Odoo Online today). There `ir.attachment` has no `datas` field anymore,
+  only `raw`, and a binary field reads as `{content, size, filename}` instead
+  of base64 text. The tools ask the Odoo which field it has and read both
+  shapes. Measured on a real Odoo 20, 19 and 17.
+- `binary_field_set` and the communications skill no longer send an agent to
+  `ir.attachment` with `datas`; they point to `file_upload`.
+
 ## [4.7.1] - 2026-12-17
 
 ### Fixed

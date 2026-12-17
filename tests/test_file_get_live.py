@@ -49,11 +49,12 @@ def _fetched(handler, result):
 @pytest.mark.asyncio
 async def test_an_attached_pdf_comes_out_byte_for_byte(live):
     handler, conn, partner = live
+    content = "datas" if "datas" in conn.fields_get("ir.attachment") else "raw"
     attachment = conn.create(
         "ir.attachment",
         {
             "name": "INV-LIVE-0001.pdf",
-            "datas": base64.b64encode(PDF).decode(),
+            content: base64.b64encode(PDF).decode(),
             "res_model": "res.partner",
             "res_id": partner,
         },

@@ -150,14 +150,16 @@ notifications without rendering on the document.
 
 ### 4. Attachments
 
-Two ways. **Over XML-RPC, only the first works** — see Gotchas.
+Two ways. **Over XML-RPC, only the first works** — see Gotchas. Through
+MCP, prefer the `file_upload` tool for a file the user gave you: no bytes
+through the model, and it picks `datas` or `raw` for the Odoo it talks to.
 
 ```python
 # A. Pre-create ir.attachment, then reference (works everywhere)
 att = env["ir.attachment"].create(
     {
         "name": "quote_v2.pdf",
-        "datas": base64_content,  # base64-encoded bytes
+        "datas": base64_content,  # base64; "raw" on saas-19.3, Odoo 20 and later
         "res_model": "sale.order",
         "res_id": order_id,
     }

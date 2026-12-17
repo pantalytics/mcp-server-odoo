@@ -18,6 +18,7 @@ from starlette.testclient import TestClient
 from mcp_server_odoo.config import OdooConfig
 from mcp_server_odoo.downloads import FILES_EXTENSION, sha256_digest
 from mcp_server_odoo.tools import OdooToolHandler
+from mcp_server_odoo.tools.files import _decode
 from mcp_server_odoo.uploads import UploadStore, upload_route
 
 from .conftest import live_connection
@@ -79,12 +80,13 @@ async def test_a_pdf_becomes_an_attachment_on_the_record(live):
     assert not done.is_error, done.content
     attachment = done.structured_content["attachment_id"]
     try:
+        content = "datas" if "datas" in conn.fields_get("ir.attachment") else "raw"
         row = conn.read(
-            "ir.attachment", [attachment], ["name", "res_model", "res_id", "mimetype", "datas"]
+            "ir.attachment", [attachment], ["name", "res_model", "res_id", "mimetype", content]
         )[0]
         assert (row["name"], row["res_model"], row["res_id"]) == ("bon.pdf", "res.partner", partner)
         assert row["mimetype"] == "application/pdf"
-        assert base64.b64decode(row["datas"]) == PDF
+        assert _decode(row[content]) == PDF
     finally:
         conn.unlink("ir.attachment", [attachment])
 
@@ -99,4 +101,4 @@ async def test_an_image_goes_into_the_field(live):
 
     assert not done.is_error, done.content
     stored = conn.read("res.partner", [partner], ["image_1920"])[0]["image_1920"]
-    assert base64.b64decode(stored).startswith(b"\x89PNG")
+    assert _decode(stored).startswith(b"\x89PNG")

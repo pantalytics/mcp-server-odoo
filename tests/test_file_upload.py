@@ -43,14 +43,18 @@ def _ctx(state=None, extensions=UPLOADS):
     )
 
 
-def _connection(fields=None, record=True):
+def _connection(fields=None, record=True, attachment_fields=None):
     conn = MagicMock(spec=OdooConnection)
     conn.is_authenticated = True
     conn._base_url = "https://acme.odoo.com"
     conn.read.side_effect = lambda model, ids, fields=None: (
         [{"id": ids[0], "display_name": "S00042"}] if record else []
     )
-    conn.fields_get.side_effect = lambda model: fields or {}
+    conn.fields_get.side_effect = lambda model: (
+        (attachment_fields or {"datas": {}, "raw": {}})
+        if model == "ir.attachment"
+        else fields or {}
+    )
     conn.create.return_value = 501
     conn.write.return_value = True
     return conn
@@ -210,6 +214,7 @@ async def test_the_whole_exchange_with_the_real_client():
     conn._base_url = "https://acme.odoo.com"
     conn.read.return_value = [{"id": 42, "display_name": "S00042"}]
     conn.create.return_value = 501
+    conn.fields_get.return_value = {"datas": {"type": "binary"}}
     app = create_fastmcp_app(file_uploads=True)
     config = OdooConfig(url="https://acme.odoo.com", api_key="k", database="db")
     handler = register_tools(app, conn, Mock(spec=AccessController), config)
@@ -245,3 +250,20 @@ async def test_a_retry_on_another_connection_is_refused():
 
     assert done.is_error and "another call" in done.content[0].text
     conn.create.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_on_odoo_20_the_attachment_is_written_through_raw():
+    """saas-19.3 and Odoo 20 dropped `datas`; `raw` takes the base64 there."""
+    conn = _connection(attachment_fields={"raw": {"type": "binary"}})
+    handler = _handler(conn)
+    asked = await handler._handle_file_upload_tool("sale.order", 42, FILE, None, ctx=_ctx())
+    _put(handler, asked)
+
+    await handler._handle_file_upload_tool(
+        "sale.order", 42, FILE, None, ctx=_ctx(asked.request_state)
+    )
+
+    vals = conn.create.call_args.args[1]
+    assert vals["raw"] == base64.b64encode(PDF).decode()
+    assert "datas" not in vals
