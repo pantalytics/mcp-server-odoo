@@ -89,7 +89,7 @@ def test_a_state_is_refused_to_another_person_or_call(owner, call, match):
 def test_a_file_that_did_not_arrive_or_does_not_match_is_refused():
     store = UploadStore("https://mcp.example.com")
     state, _targets = store.ask("sub", "call", [_file()])
-    with pytest.raises(UploadRefused, match="did not arrive"):
+    with pytest.raises(UploadRefused, match="not arrived yet"):
         store.take(state, "sub", "call")
 
     wrong = b"%PDF-1.7\n" + b"x" * 300
@@ -173,10 +173,20 @@ def test_the_route_refuses_more_or_less_than_announced():
     assert client.put(path, content=PDF).status_code == 204
 
 
-def test_the_route_answers_put_only():
+def test_get_shows_the_page_and_other_methods_are_refused():
     store = UploadStore("https://mcp.example.com")
     _state, targets = store.ask("sub", "call", [_file()])
-    assert _client(store).get(f"/uploads/{_token(targets[0])}").status_code == 405
+    client = _client(store)
+    path = f"/uploads/{_token(targets[0])}"
+
+    page = client.get(path)
+    assert page.status_code == 200
+    assert 'data-state="open"' in page.text
+    assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
+    assert client.post(path, content=PDF).status_code == 405
+    client.put(path, content=PDF)
+    assert 'data-state="gone"' in client.get(path).text
+    assert 'data-state="gone"' in client.get("/uploads/nope").text
 
 
 def test_the_fingerprint_follows_the_arguments():
@@ -208,3 +218,26 @@ def test_upload_is_advertised_only_where_the_route_is():
     assert create_fastmcp_app()._lowlevel_server.extensions[FILES_EXTENSION] == {}
     app = create_fastmcp_app(file_uploads=True)
     assert app._lowlevel_server.extensions[FILES_EXTENSION] == {"upload": {}}
+
+
+def test_an_early_retry_leaves_the_page_open():
+    store = UploadStore("https://mcp.example.com")
+    state, page = store.ask_page("sub", "call")
+    with pytest.raises(UploadRefused, match="not arrived yet"):
+        store.take_received(state, "sub", "call")
+
+    token = page.rsplit("/", 1)[1]
+    assert store.receive(token, PDF, name="a.pdf", mime_type="application/pdf") is None
+    got = store.take_received(state, "sub", "call")["page"]
+    assert (got.data, got.name) == (PDF, "a.pdf")
+
+
+def test_several_pages_may_be_open_at_once():
+    from mcp_server_odoo.uploads import MAX_OPEN_PAGES_PER_OWNER
+
+    store = UploadStore("https://mcp.example.com")
+    for n in range(MAX_OPEN_PAGES_PER_OWNER):
+        store.ask_page("sub", f"call-{n}")
+    with pytest.raises(UploadRefused, match="too many upload pages"):
+        store.ask_page("sub", "one-more")
+    store.ask("sub", "with-a-file", [_file()])  # a described file is weighed apart

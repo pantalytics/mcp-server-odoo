@@ -142,7 +142,7 @@ async def test_a_retry_without_the_bytes_is_an_error_and_writes_nothing():
         "sale.order", 42, FILE, None, ctx=_ctx(asked.request_state)
     )
 
-    assert done.is_error and "did not arrive" in done.content[0].text
+    assert done.is_error and "not arrived yet" in done.content[0].text
     conn.create.assert_not_called()
 
 
@@ -219,7 +219,9 @@ async def test_the_whole_exchange_with_the_real_client():
 
     async with Client(app, extensions=[advertise(FILES_EXTENSION, {"upload": {}})]) as client:
         tool = next(t for t in (await client.list_tools()).tools if t.name == "file_upload")
-        assert "x-mcp-file" in tool.input_schema["properties"]["file"]
+        file_schema = tool.input_schema["properties"]["file"]
+        assert any("x-mcp-file" in option for option in file_schema["anyOf"])
+        assert {"type": "null"} in file_schema["anyOf"]  # optional, the documented way
         assert not {"anyOf", "oneOf", "allOf", "x-mcp-file"} & set(tool.input_schema)
 
         asked = await client.session.call_tool("file_upload", args, allow_input_required=True)
@@ -363,3 +365,55 @@ async def test_a_mime_type_that_is_not_one_is_refused(mime):
         await handler._handle_file_upload_tool(
             "sale.order", 42, dict(FILE, mimeType=mime), None, ctx=None
         )
+
+
+@pytest.mark.asyncio
+async def test_without_a_file_object_the_user_gets_a_page_to_drop_it_on(caplog):
+    """claude.ai, ChatGPT and other chats: the model cannot pass the file on."""
+    import logging
+
+    conn = _connection()
+    handler = _handler(conn)
+    asked = await handler._handle_file_upload_tool("sale.order", 42, None, None, ctx=None)
+
+    page = asked.structured_content["upload_page"]
+    assert page in asked.content[0].text
+    client = TestClient(Starlette(routes=[upload_route(handler.uploads)]))
+    path = page.removeprefix("https://mcp.example.com")
+    assert 'data-state="open"' in client.get(path).text
+    put = client.put(
+        path,
+        content=PDF,
+        headers={"Content-Type": "application/pdf", "X-File-Name": "Bon%20Gamma%2012.pdf"},
+    )
+    assert put.status_code == 204
+
+    with caplog.at_level(logging.INFO):
+        done = await handler._handle_file_upload_tool(
+            "sale.order", 42, None, None, ctx=None, upload_id=asked.structured_content["upload_id"]
+        )
+
+    assert not done.is_error, done.content
+    vals = conn.create.call_args.args[1]
+    assert (vals["name"], vals["mimetype"]) == ("Bon Gamma 12.pdf", "application/pdf")
+    assert vals["datas"] == base64.b64encode(PDF).decode()
+    logged = [r.getMessage() for r in caplog.records if "file_upload:" in r.getMessage()]
+    assert logged and sha256_digest(PDF) in logged[0]
+    assert "Bon Gamma" not in logged[0]  # the hash, never the name
+
+
+@pytest.mark.asyncio
+async def test_a_page_upload_with_a_strange_type_is_typed_by_its_bytes():
+    conn = _connection()
+    handler = _handler(conn)
+    asked = await handler._handle_file_upload_tool("sale.order", 42, None, None, ctx=None)
+    path = asked.structured_content["upload_page"].removeprefix("https://mcp.example.com")
+    TestClient(Starlette(routes=[upload_route(handler.uploads)])).put(
+        path, content=PDF, headers={"Content-Type": "text/html; x\r\nEvil: 1"}
+    )
+
+    await handler._handle_file_upload_tool(
+        "sale.order", 42, None, None, ctx=None, upload_id=asked.structured_content["upload_id"]
+    )
+
+    assert conn.create.call_args.args[1]["mimetype"] == "text/html"  # a real type, kept

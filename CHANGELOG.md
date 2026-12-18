@@ -9,6 +9,23 @@ This is the public, source-available MCP server. Hosted-service features (billin
 management UI, admin dashboard, deploy infrastructure) live in the proprietary
 `odoo-mcp-pro-admin` package and are not tracked here.
 
+## [4.9.0] - 2026-12-17
+
+### Added
+- `file_upload` without `file` gives the user a page to drop the file on:
+  `GET /uploads/<token>` on this server, one file, one hour, up to 25 MB.
+  This is the route for any chat whose model cannot pass a file on
+  (claude.ai without a Connectors Directory listing, ChatGPT, others). The
+  user drops the file, says it is done, and the AI calls again with the
+  `upload_id`; the file lands on the record with the name and type the
+  browser gave. No registration with any AI vendor is needed.
+- One log line per upload: who (the subject), how many bytes, the SHA-256
+  and the record. Never the content or the file name.
+
+### Changed
+- A `file_get` download link serves its file at most 10 times
+  (`MAX_DOWNLOAD_GETS`), then answers 410. A HEAD costs nothing.
+
 ## [4.8.0] - 2026-12-17
 
 ### Added

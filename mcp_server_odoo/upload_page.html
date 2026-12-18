@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Send a file to Odoo</title>
+<style>
+  :root { color-scheme: light dark; --fg: #111827; --muted: #6b7280; --line: #d1d5db; --accent: #4f46e5; --bg: #ffffff; --ok: #047857; --bad: #b91c1c; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #f3f4f6; --muted: #9ca3af; --line: #374151; --accent: #9b99ff; --bg: #001d21; --ok: #34d399; --bad: #f87171; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; padding: 24px; }
+  main { width: 100%; max-width: 440px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 8px; }
+  p { margin: 0 0 16px; color: var(--muted); }
+  label.drop { display: block; border: 2px dashed var(--line); border-radius: 12px; padding: 40px 16px; text-align: center; cursor: pointer; }
+  label.drop.over { border-color: var(--accent); }
+  label.drop strong { color: var(--accent); }
+  input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; }
+  #status { margin-top: 16px; min-height: 24px; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); }
+  progress { width: 100%; margin-top: 12px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main data-state="{{STATE}}" data-max="{{MAX_BYTES}}">
+  <section id="open">
+    <h1>Send a file to Odoo</h1>
+    <p>Your AI assistant asked for this file. Drop it here and it goes straight into your Odoo. It does not pass through the chat.</p>
+    <label class="drop" id="drop">
+      <input type="file" id="file">
+      <span><strong>Choose a file</strong> or drag it here</span><br>
+      <small id="limit"></small>
+    </label>
+    <progress id="progress" max="100" value="0" hidden></progress>
+    <div id="status" role="status" aria-live="polite"></div>
+  </section>
+  <section id="gone" hidden>
+    <h1>This link no longer works</h1>
+    <p>{{GONE}} Ask your AI assistant for a new one.</p>
+  </section>
+</main>
+<script>
+(function () {
+  var main = document.querySelector("main");
+  var max = parseInt(main.dataset.max, 10);
+  if (main.dataset.state !== "open") {
+    document.getElementById("open").hidden = true;
+    document.getElementById("gone").hidden = false;
+    return;
+  }
+  var drop = document.getElementById("drop");
+  var input = document.getElementById("file");
+  var status = document.getElementById("status");
+  var progress = document.getElementById("progress");
+  document.getElementById("limit").textContent = "Up to " + Math.round(max / 1048576) + " MB, one file.";
+
+  function say(text, cls) { status.textContent = text; status.className = cls || ""; }
+
+  function send(file) {
+    if (!file) return;
+    if (file.size === 0) return say("That file is empty.", "bad");
+    if (file.size > max) return say("That file is too large: the most is " + Math.round(max / 1048576) + " MB.", "bad");
+    input.disabled = true;
+    progress.hidden = false;
+    say("Sending " + file.name + "...");
+    var xhr = new XMLHttpRequest();
+    xhr.open("PUT", window.location.pathname);
+    xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+    xhr.setRequestHeader("X-File-Name", encodeURIComponent(file.name));
+    xhr.upload.onprogress = function (e) { if (e.lengthComputable) progress.value = (e.loaded / e.total) * 100; };
+    xhr.onload = function () {
+      progress.hidden = true;
+      if (xhr.status >= 200 && xhr.status < 300) {
+        drop.hidden = true;
+        say("Done. " + file.name + " has arrived. Go back to the chat and tell your assistant it is there.", "ok");
+      } else {
+        input.disabled = false;
+        say(xhr.responseText || "The upload did not work. Try again.", "bad");
+      }
+    };
+    xhr.onerror = function () { progress.hidden = true; input.disabled = false; say("The upload did not work. Check your connection and try again.", "bad"); };
+    xhr.send(file);
+  }
+
+  input.addEventListener("change", function () { send(input.files[0]); });
+  ["dragenter", "dragover"].forEach(function (t) { drop.addEventListener(t, function (e) { e.preventDefault(); drop.classList.add("over"); }); });
+  ["dragleave", "drop"].forEach(function (t) { drop.addEventListener(t, function (e) { e.preventDefault(); drop.classList.remove("over"); }); });
+  drop.addEventListener("drop", function (e) { send(e.dataTransfer.files[0]); });
+})();
+</script>
+</body>
+</html>

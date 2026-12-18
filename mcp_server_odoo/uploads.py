@@ -30,10 +30,12 @@ import json
 import secrets
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import unquote
 
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import HTMLResponse, Response
 from starlette.routing import Route
 
 from .downloads import FILES_EXTENSION, sha256_digest
@@ -53,6 +55,11 @@ MAX_PENDING_BYTES = 256 * 1024 * 1024
 MAX_PENDING_PER_OWNER = 2 * 25 * 1024 * 1024
 """What one person may have announced and not yet used. Keeps one agent that
 asks and never uploads from filling the server's room for everybody."""
+
+MAX_OPEN_PAGES_PER_OWNER = 10
+"""Upload pages one person may have open at once. A page's size is unknown
+until the file arrives, so pages are counted, not weighed; the bytes still
+pass the global cap when they arrive."""
 
 FILE_ARGUMENT_SCHEMA: Dict[str, Any] = {
     "type": "object",
@@ -84,11 +91,25 @@ class UploadRefused(Exception):
 
 @dataclass
 class _Expected:
+    """One file a state waits for. ``size`` None: dropped on the upload page,
+    so its size, name and type are learned when it arrives (up to the cap)."""
+
     token: str
     file_id: str
-    size: int
+    size: Optional[int]
     digest: Optional[str]
     data: Optional[bytes] = None
+    name: Optional[str] = None
+    mime_type: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class Received:
+    """A file as it arrived: the bytes, and what the upload page said about it."""
+
+    data: bytes
+    name: Optional[str]
+    mime_type: Optional[str]
 
 
 @dataclass
@@ -101,7 +122,12 @@ class _State:
     pending: int = field(init=False)
 
     def __post_init__(self) -> None:
-        self.pending = sum(f.size for f in self.files)
+        # A page holds nothing until its file arrives; what arrived counts then.
+        self.pending = sum(f.size or 0 for f in self.files)
+
+    @property
+    def is_page(self) -> bool:
+        return any(f.size is None for f in self.files)
 
 
 def call_fingerprint(tool: str, arguments: Dict[str, Any]) -> str:
@@ -148,7 +174,7 @@ class UploadStore:
             _Expected(
                 token=secrets.token_urlsafe(32),
                 file_id=str(f["id"]),
-                size=int(f["size"]),
+                size=None if f.get("size") is None else int(f["size"]),
                 digest=file_digest(f),
             )
             for f in files
@@ -158,8 +184,13 @@ class UploadStore:
         # loop holds one reservation, not one per attempt.
         for state_id in [k for k, v in self._states.items() if (v.owner, v.call) == (owner, call)]:
             self._drop(state_id)
-        mine = sum(s.pending for s in self._states.values() if s.owner == owner)
-        if mine + state.pending > self.max_pending_per_owner:
+        mine = [s for s in self._states.values() if s.owner == owner]
+        if state.is_page:
+            if sum(1 for s in mine if s.is_page) >= MAX_OPEN_PAGES_PER_OWNER:
+                raise UploadRefused(
+                    "You have too many upload pages open; finish or wait for them before a new one"
+                )
+        elif sum(s.pending for s in mine) + state.pending > self.max_pending_per_owner:
             raise UploadRefused(
                 "You have too many uploads waiting; finish or wait for them before a new one"
             )
@@ -181,7 +212,36 @@ class UploadStore:
         ]
         return state_id, targets
 
-    def receive(self, token: str, data: bytes) -> Optional[str]:
+    def ask_page(self, owner: str, call: str) -> tuple:
+        """Open a state for one file a person drops on the upload page.
+
+        Nothing is known about the file yet, so it is held at the cap until
+        it arrives. Returns (request_state, page URL).
+        """
+        state_id, targets = self.ask(owner, call, [{"id": "page", "size": None}])
+        return state_id, targets[0]["url"]
+
+    def expected_size(self, token: str) -> Optional[int]:
+        """The most bytes ``token`` takes, or None when it takes nothing (any more)."""
+        self._expire()
+        target = self._targets.get(token)
+        if target is None or target.data is not None:
+            return None
+        return MAX_UPLOAD_BYTES if target.size is None else target.size
+
+    def received(self, token: str) -> bool:
+        """Whether ``token``'s file has arrived already."""
+        target = self._targets.get(token)
+        return target is not None and target.data is not None
+
+    def receive(
+        self,
+        token: str,
+        data: bytes,
+        *,
+        name: Optional[str] = None,
+        mime_type: Optional[str] = None,
+    ) -> Optional[str]:
         """Keep the bytes sent to ``token``. Returns None, or why they were refused."""
         self._expire()
         target = self._targets.get(token)
@@ -189,13 +249,36 @@ class UploadStore:
             return "unknown"
         if target.data is not None:
             return "already received"
-        if len(data) != target.size:
+        if target.size is None:
+            if not data:
+                return "the file is empty"
+            if len(data) > MAX_UPLOAD_BYTES:
+                return f"the file is over {MAX_UPLOAD_BYTES} bytes"
+        elif len(data) != target.size:
             return f"expected {target.size} bytes, got {len(data)}"
+        if target.size is None:
+            held = sum(s.pending for s in self._states.values() if not s.used)
+            if held + len(data) > self.max_pending_bytes:
+                return "the server is taking in too many files right now; try again"
+            for state in self._states.values():
+                if target in state.files:
+                    state.pending += len(data)
         target.data = data
+        target.name = name
+        target.mime_type = mime_type
         return None
 
     def take(self, state_id: str, owner: str, call: str) -> Dict[str, bytes]:
         """The files of a state, once, for the call and the person it was made for."""
+        return {k: v.data for k, v in self.take_received(state_id, owner, call).items()}
+
+    def take_received(self, state_id: str, owner: str, call: str) -> Dict[str, Received]:
+        """``take``, with the name and type the upload page reported.
+
+        A file that has not arrived yet leaves the state open: the person may
+        still be dropping it on the page, so the AI can ask again later. A
+        file that arrived wrong (digest) ends the state.
+        """
         self._expire()
         state = self._states.get(state_id)
         if state is None:
@@ -204,15 +287,19 @@ class UploadStore:
             raise UploadRefused("This upload was already used")
         if state.owner != owner or state.call != call:
             raise UploadRefused("This upload belongs to another call")
+        waiting = [t.file_id for t in state.files if t.data is None]
+        if waiting:
+            raise UploadRefused(
+                "The file has not arrived yet. If the user is still sending it, wait for "
+                "them to finish, then call again with the same upload_id."
+            )
         state.used = True
-        files: Dict[str, bytes] = {}
+        files: Dict[str, Received] = {}
         try:
             for target in state.files:
-                if target.data is None:
-                    raise UploadRefused(f"File {target.file_id} did not arrive")
                 if target.digest and sha256_digest(target.data) != target.digest:
                     raise UploadRefused(f"File {target.file_id} does not match its digest")
-                files[target.file_id] = target.data
+                files[target.file_id] = Received(target.data, target.name, target.mime_type)
         finally:
             self._drop(state_id)
         return files
@@ -229,19 +316,46 @@ class UploadStore:
                 self._targets.pop(target.token, None)
 
 
-def upload_route(store: UploadStore) -> Route:
-    """``PUT /uploads/{token}``: the bytes of one announced file, whole, once."""
+_PAGE = Path(__file__).with_name("upload_page.html")
 
-    async def receive(request: Request) -> Response:
-        target = store._targets.get(request.path_params["token"])
-        if target is None:
+_PAGE_HEADERS = {
+    "Cache-Control": "private, no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": (
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+        "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    ),
+}
+
+
+def upload_route(store: UploadStore) -> Route:
+    """``/uploads/{token}``: ``GET`` is the page a person drops a file on,
+    ``PUT`` takes the bytes of one file, whole, once (the page sends its
+    file the same way, with its name in ``X-File-Name``)."""
+
+    async def handle(request: Request) -> Response:
+        token = request.path_params["token"]
+        limit = store.expected_size(token)
+        if request.method == "GET":
+            gone = "This upload link has expired, was used already, or does not exist."
+            body = _PAGE.read_text(encoding="utf-8").replace(
+                "{{STATE}}", "open" if limit is not None else "gone"
+            )
+            body = body.replace("{{GONE}}", gone).replace("{{MAX_BYTES}}", str(MAX_UPLOAD_BYTES))
+            return HTMLResponse(body, headers=_PAGE_HEADERS)
+        if limit is None:
+            if store.received(token):
+                return Response("This link has taken its file already.", 409)
             return Response("This upload link has expired or does not exist.", 404)
         body = bytearray()
         async for chunk in request.stream():
             body.extend(chunk)
-            if len(body) > target.size:
-                return Response(f"More than the {target.size} bytes announced.", 413)
-        refused = store.receive(request.path_params["token"], bytes(body))
+            if len(body) > limit:
+                return Response(f"More than the {limit} bytes this link takes.", 413)
+        name = unquote(request.headers.get("x-file-name", ""))[:255] or None
+        mime = request.headers.get("content-type", "").split(";")[0].strip() or None
+        refused = store.receive(token, bytes(body), name=name, mime_type=mime)
         if refused:
             return Response(f"Upload refused: {refused}.", 409 if "already" in refused else 400)
         return Response(status_code=204)
@@ -249,7 +363,7 @@ def upload_route(store: UploadStore) -> Route:
     from .downloads import redact_download_tokens
 
     redact_download_tokens("uvicorn.access")
-    return Route(UPLOAD_PATH, receive, methods=["PUT"], name="upload")
+    return Route(UPLOAD_PATH, handle, methods=["GET", "PUT"], name="upload")
 
 
 def client_accepts_uploads(ctx: Any) -> bool:
